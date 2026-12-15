@@ -150,7 +150,8 @@ scripts/merge-upstream-pr.sh <n>           # fetch refs/pull/<n>/head and merge 
   column of its own, so the picker offers the ids in use. The field stays editable text, and a value the
   app does not know (`accepted`, `dropped`) is kept, shown first and never rewritten.
 - 🕸️ **Graph view** — force-directed graph built from your wikilinks, with fly-to node
-  search and highlighting.
+  search and highlighting. The layout runs in a Web Worker and edges are drawn from reusable
+  mesh buffers, so a vault with hundreds of notes settles without blocking the page.
 - 📄 **New note from template** — pick a template from any `templates` folder in your vault (all of them
   are listed, so a folder holding only `.docx` files cannot hide the markdown ones) and it is
   created as `<folder>/<YYYY-MM-DD>-<slug>.md` with its placeholders filled and opened for you:

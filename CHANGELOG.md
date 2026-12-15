@@ -58,6 +58,20 @@ changes. The format is loosely based on [Keep a Changelog](https://keepachangelo
   has to be migrated. It never overwrites (a taken name moves to `-2`, `-3`, and the write is
   create-only server-side) and it does not create a missing folder — it names it instead. *(issue #42)*
 
+### Performance
+- **The graph view no longer stalls the page while it settles.** On a 406-node / 4,386-edge vault,
+  opening `/graph` kept the main thread busy for 3.0–4.2 s (47–69 long tasks, worst 137–200 ms) and a
+  zoom averaged 26 ms a frame. The d3-force simulation now runs in a Web Worker (same forces and
+  parameters, so the layout is unchanged) and streams positions back as transferable arrays, with a
+  generation id so stale ticks are dropped; the main thread only copies them in its render loop. Edges
+  and arrows are drawn from preallocated PixiJS `Mesh` buffers refilled in place instead of
+  re-tessellated `Graphics` — zoom just refills them at constant on-screen thickness. Label
+  decluttering uses a uniform grid instead of an O(k²) scan (same result), and skips work when labels
+  are hidden. Typing in the filter is debounced (~200 ms), and a filter/search rebuild keeps surviving
+  nodes where they are and does not reset the camera, so narrowing the graph no longer re-blooms it.
+  Edges are skipped during the initial bloom and the GL pipelines are warmed with a throwaway render
+  before the first frame, so the opening second performs no main-thread long task.
+
 ### Fixed
 - **The template picker's "Checked:" line prints folder names, not HTML.** When two or more `templates`
   folders exist and none of them holds a `.md`, the `templates-empty` message built its folder list by

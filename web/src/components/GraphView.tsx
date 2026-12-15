@@ -5,15 +5,19 @@ import { THEME_SELECTOR } from '../lib/theme';
 import { api } from '../lib/api';
 import Icon from './Icon';
 import {
-  forceSimulation,
-  forceManyBody,
-  forceLink,
-  forceX,
-  forceY,
-  forceCollide,
-  type Simulation,
-} from 'd3-force';
-import type { Application, Container, Graphics, Sprite, Text, Texture } from 'pixi.js';
+  applyPositions,
+  declutter,
+  pickLabelsToShow,
+  nodeRadius as baseNodeRadius,
+  RETAIN_THRESHOLD,
+  seedPositions,
+  type LabelBox,
+  type SimParams,
+  type TickMessage,
+  type ToWorker,
+} from '../lib/graphSim';
+import { createEdgeLayer, type EdgeLayer } from '../lib/graphEdgeMesh';
+import type { Application, Container, Sprite, Text, Texture } from 'pixi.js';
 
 type NodeKind = 'note' | 'attachment' | 'unresolved' | 'tag';
 
@@ -23,13 +27,10 @@ interface GNode {
   kind: NodeKind;
   tags: string[];
   deg: number;
+  i: number; // index in the worker simulation (nodeList order)
   fade?: number; // Obsidian's fadeAlpha: dims to 0.2 when another node is hovered
   x?: number;
   y?: number;
-  vx?: number;
-  vy?: number;
-  fx?: number;
-  fy?: number;
 }
 interface GLink {
   source: GNode | string;
@@ -54,35 +55,47 @@ interface ColorSet {
 interface PixiCtx {
   app: Application;
   world: Container;
-  edges: Graphics;
-  arrows: Graphics;
+  edgeLayer: Container;
   nodeLayer: Container;
   labelLayer: Container;
   tex: Texture;
   sprites: Map<GNode, Sprite>;
-  labels: Text[];
+  /** One Text per node, created on demand (LRU by insertion order); a node's string never changes. */
+  labelCache: Map<GNode, Text>;
+  /** Texts shown by the previous updateLabels pass. */
+  visibleLabels: Text[];
+  /** Preallocated edge meshes for the current link set (null before the first build). */
+  edges: EdgeData | null;
   cols: ColorSet;
 }
+interface EdgeData {
+  layer: EdgeLayer;
+  src: Uint32Array;
+  tgt: Uint32Array;
+  xs: Float32Array;
+  ys: Float32Array;
+}
+
+const LABEL_FONT =
+  'ui-sans-serif, -apple-system, BlinkMacSystemFont, system-ui, "Segoe UI", Roboto, "Inter", sans-serif';
+const LABEL_CACHE_MAX = 800;
+const LABEL_CACHE_KEEP = 600;
+/** Max new label Texts created per updateLabels pass (the hovered label is exempt). */
+const LABEL_CREATE_CAP = 24;
+const BLOOM_ALPHA = 0.3; // above this the layout is still blooming: edges may refill every 2nd frame
 
 const TEXR = 32; // radius of the shared circle texture (sprites are scaled from this)
 
-// --- force mapping: EXACT port of Obsidian's graph physics ------------------
-// Reverse-engineered from the installed app (obsidian.asar → sim.js worker +
-// app.js panel). Obsidian runs stock d3-force with: forceX/forceY gravity,
-// forceManyBody(-slider³, distanceMin 30, theta .9, NO distanceMax), forceLink
-// (distance = slider, strength = slider × d3's adaptive 1/min(degree)), and
-// forceCollide(radius 60 const, strength .5). Same slider scales & defaults.
-// Center slider → strength via Obsidian's MJ(e, .01) easing: 0.52 → 0.1.
-const easeStrength = (e: number, t = 0.01) => (Math.pow(t, 1 - e) - t) / (1 - t);
-const charge = (s: GraphSettings) => -Math.pow(s.repelForce, 3); // default 10 → -1000
-const linkDist = (s: GraphSettings) => s.linkDistance; // default 250 (world units)
-const centerStr = (s: GraphSettings) => easeStrength(s.centerForce); // default 0.52 → 0.1
-const chargeStrength = (s: GraphSettings) => (_n: GNode) => charge(s);
-const linkStrength = (s: GraphSettings) => (l: GLink) =>
-  s.linkForce / Math.min((l.source as GNode).deg || 1, (l.target as GNode).deg || 1);
+// Force mapping (Obsidian's exact physics) lives in lib/graphSim.ts and runs in
+// the layout worker; only the slider values are posted from here.
+const forceParams = (s: GraphSettings): SimParams => ({
+  repelForce: s.repelForce,
+  linkForce: s.linkForce,
+  linkDistance: s.linkDistance,
+  centerForce: s.centerForce,
+});
 // Obsidian's node sizing: getSize() = nodeSizeMult × clamp(3·√(deg+1), 8, 30).
-const nodeRadius = (n: GNode, s: GraphSettings) =>
-  s.nodeSize * Math.max(8, Math.min(3 * Math.sqrt(n.deg + 1), 30));
+const nodeRadius = (n: GNode, s: GraphSettings) => baseNodeRadius(n.deg, s.nodeSize);
 // Obsidian's renderer works in DEVICE pixels: scale 1 = 1 world unit per device
 // px, and nodeScale = √(1/scale) so the on-screen radius is getSize()·√scale
 // DEVICE px. Our camera k is in CSS px, so the device scale is e = k·dpr and
@@ -101,7 +114,8 @@ const FADE_DIM = 0.2;
 
 /**
  * Graph view — WebGL-rendered via PixiJS (like Obsidian's PixiJS graph), with the
- * d3-force layout running on the main thread. Pan/zoom is a GPU camera transform
+ * d3-force layout running in a Web Worker (positions streamed back as typed
+ * arrays; edges move to buffered meshes). Pan/zoom is a GPU camera transform
  * (no geometry rebuild), so it stays smooth at thousands of nodes. The Filters
  * panel mirrors Obsidian: Tags / Attachments / Existing-only / Orphans, color
  * Groups, Display sliders and Forces.
@@ -116,7 +130,15 @@ export default function GraphView() {
 
   const wrapRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const simRef = useRef<Simulation<GNode, GLink> | null>(null);
+  const workerRef = useRef<Worker | null>(null);
+  const genRef = useRef(0); // bumped per build; ticks from older gens are dropped
+  const pendingTick = useRef<TickMessage | null>(null); // latest worker positions, applied in doRender
+  const alphaRef = useRef(1);
+  const edgesStale = useRef(false); // positions moved but the edge buffers were not refilled yet
+  const edgeSkip = useRef(false); // bloom cadence toggle
+  const fittedRef = useRef(false); // per-build: auto-fit already done (or skipped on warm restart)
+  const warmRef = useRef(false); // warm rebuild: keep the camera
+  const post = (m: ToWorker) => workerRef.current?.postMessage(m);
   const nodesRef = useRef<GNode[]>([]);
   const linksRef = useRef<GLink[]>([]);
   const rawRef = useRef<RawGraph | null>(null);
@@ -138,6 +160,7 @@ export default function GraphView() {
   const rafRef = useRef<number>();
   const fullDirty = useRef(false);
   const edgesDirty = useRef(false);
+  const edgesHidden = useRef(true); // edge meshes are not drawn until the layout settles
   const lastEdgeK = useRef(-1);
   const userMoved = useRef(false);
   const sref = useRef(settings);
@@ -318,6 +341,16 @@ export default function GraphView() {
   const doRender = () => {
     const p = pixi.current;
     if (!p) return;
+    const tick = pendingTick.current;
+    if (tick) {
+      pendingTick.current = null;
+      applyPositions(nodesRef.current, tick, genRef.current);
+      // Once the layout has mostly settled, ease out so the whole graph fits.
+      if (!fittedRef.current && alphaRef.current < 0.1) {
+        fittedRef.current = true;
+        if (!userMoved.current) fitToView();
+      }
+    }
     const zooming = flyNode.current ? stepFly() : stepZoom();
     const fading = stepFade();
     const { x, y, k } = cam.current;
@@ -327,8 +360,24 @@ export default function GraphView() {
     // edges are drawn in world space at a constant DEVICE-pixel thickness; node
     // sprites follow Obsidian's √zoom law — both need a refresh on layout
     // change, zoom change, or when the hover highlight moves.
-    if (fullDirty.current || k !== lastEdgeK.current || edgesDirty.current) {
-      drawEdges();
+    const kChanged = k !== lastEdgeK.current;
+    const settled = alphaRef.current <= BLOOM_ALPHA;
+    // During bloom the edges are an unreadable gray tangle (all nodes still sit in the
+    // tiny seed disc) and cost the most fill pixels in the whole view; draw them only
+    // once the layout starts settling.
+    let refill = kChanged || edgesDirty.current || edgesHidden.current;
+    if (!refill && (fullDirty.current || edgesStale.current)) {
+      // Layout-only change: while blooming refill every 2nd frame; once settled
+      // always refill (this also flushes the last skipped frame, so the final
+      // positions are exact).
+      edgeSkip.current = !edgeSkip.current;
+      refill = settled || edgeSkip.current;
+      edgesStale.current = !refill;
+    } else if (refill) {
+      edgesStale.current = false;
+    }
+    if (refill) {
+      drawEdges(!settled);
       applyNodeScales();
       lastEdgeK.current = k;
       edgesDirty.current = false;
@@ -347,7 +396,7 @@ export default function GraphView() {
       target: zoomTarget.current,
       dev: devScale(k),
       cols: p.cols,
-      labelFill: (p.labels[0]?.style as { fill?: number } | undefined)?.fill,
+      labelFill: (p.labelCache.values().next().value?.style as { fill?: number } | undefined)?.fill,
       theme: (document.querySelector(THEME_SELECTOR) as HTMLElement | null)?.className ?? null,
     };
     if (zooming || fading) scheduleRender(false);
@@ -373,90 +422,107 @@ export default function GraphView() {
     }
   };
 
-  const drawEdges = () => {
+  // Stable closure (reads refs only) so drawEdges doesn't allocate one per call.
+  const radiusOfRef = useRef((j: number): number => {
+    const n = nodesRef.current[j];
+    return n ? screenRadius(n, sref.current, cam.current.k || 1) / (cam.current.k || 1) + 1 : 1;
+  });
+
+  const drawEdges = (bloom = false) => {
     const p = pixi.current;
-    if (!p) return;
+    const ed = p?.edges;
+    if (!p || !ed) return;
+    edgesHidden.current = bloom;
     const s = sref.current;
     const k = cam.current.k || 1;
-    const h = hover.current;
-    const g = p.edges;
-    // Obsidian draws edges at lineSizeMult / scale in world space — i.e. a
-    // constant lineSizeMult DEVICE pixels on screen — in a faint theme gray.
-    // When a node is hovered, its edges switch to the highlight color and all
-    // others dim like the unrelated nodes do.
-    const width = s.linkThickness / devScale(k);
-    const baseAlpha = Math.min(0.85, 0.18 + s.linkThickness * 0.22);
-    g.clear();
-    let hasHl = false;
-    for (const l of linksRef.current) {
-      const a = l.source as GNode;
-      const b = l.target as GNode;
-      if (h && (a === h || b === h)) {
-        hasHl = true;
-        continue;
-      }
-      g.moveTo(a.x ?? 0, a.y ?? 0);
-      g.lineTo(b.x ?? 0, b.y ?? 0);
+    const nodes = nodesRef.current;
+    const { xs, ys } = ed;
+    for (let j = 0; j < nodes.length; j++) {
+      xs[j] = nodes[j].x ?? 0;
+      ys[j] = nodes[j].y ?? 0;
     }
-    g.stroke({ width, color: p.cols.edge, alpha: baseAlpha * (h ? FADE_DIM : 1) });
-    if (hasHl) {
-      for (const l of linksRef.current) {
-        const a = l.source as GNode;
-        const b = l.target as GNode;
-        if (!(a === h || b === h)) continue;
-        g.moveTo(a.x ?? 0, a.y ?? 0);
-        g.lineTo(b.x ?? 0, b.y ?? 0);
-      }
-      g.stroke({ width, color: p.cols.accentHover, alpha: 0.9 });
-    }
-
-    const ag = p.arrows;
-    ag.clear();
-    if (s.arrows) {
-      // Obsidian: arrow sprite scale = 2√(lineSizeMult)/scale (world units) and
-      // its alpha fades out with clamp(2·(scale − 0.3), 0, 1) as you zoom away.
-      const e = devScale(k);
-      const arrowAlpha = 0.6 * Math.max(0, Math.min(1, 2 * (e - 0.3)));
-      if (arrowAlpha > 0.001) {
-        const size = (8 * Math.sqrt(s.linkThickness)) / e;
-        for (const l of linksRef.current) {
-          const a = l.source as GNode;
-          const b = l.target as GNode;
-          const ang = Math.atan2((b.y ?? 0) - (a.y ?? 0), (b.x ?? 0) - (a.x ?? 0));
-          const r = screenRadius(b, s, k) / k + 1; // world radius of the drawn node
-          const tx = (b.x ?? 0) - Math.cos(ang) * r;
-          const ty = (b.y ?? 0) - Math.sin(ang) * r;
-          ag.moveTo(tx, ty);
-          ag.lineTo(tx - Math.cos(ang - 0.4) * size, ty - Math.sin(ang - 0.4) * size);
-          ag.lineTo(tx - Math.cos(ang + 0.4) * size, ty - Math.sin(ang + 0.4) * size);
-          ag.closePath();
-        }
-        ag.fill({ color: p.cols.edge, alpha: arrowAlpha });
-      }
-    }
+    // Obsidian draws edges at lineSizeMult / scale in world space (constant
+    // DEVICE-pixel thickness); hovered edges are highlighted, the rest dim.
+    ed.layer.update({
+      xs,
+      ys,
+      src: ed.src,
+      tgt: ed.tgt,
+      hovered: hover.current ? hover.current.i : -1,
+      bloom,
+      linkThickness: s.linkThickness,
+      k,
+      dpr: dprNow(),
+      arrows: s.arrows,
+      radiusOf: radiusOfRef.current,
+      edgeColor: p.cols.edge,
+      hlColor: p.cols.accentHover,
+    });
   };
 
-  const ensureLabel = (i: number): Text => {
-    const p = pixi.current!;
-    let t = p.labels[i];
-    if (!t) {
-      // Obsidian's node label style: fontSize 14 (+ getSize()/4 applied via the
-      // per-node scale), default weight, no outline, resolution 2.
-      t = new mod.current!.Text({
-        text: '',
-        style: {
-          fontFamily:
-            'ui-sans-serif, -apple-system, BlinkMacSystemFont, system-ui, "Segoe UI", Roboto, "Inter", sans-serif',
-          fontSize: 14,
-          fill: p.cols.textStrong,
-        },
-        resolution: 2,
-      });
-      t.anchor.set(0.5, 0);
-      p.labelLayer.addChild(t);
-      p.labels[i] = t;
+  // Label string + shared style: used for both Text creation and Text-free measuring.
+  const labelText = (n: GNode) => (n.label.length > 44 ? n.label.slice(0, 42) + '…' : n.label);
+  const labelStyle = useRef<import('pixi.js').TextStyle | null>(null);
+  // Unscaled label box per node (the string is fixed; fill colour doesn't affect metrics).
+  const labelSize = useRef(new Map<GNode, { w: number; h: number }>());
+  const sizeOf = (n: GNode) => {
+    let z = labelSize.current.get(n);
+    if (!z) {
+      const M = mod.current!;
+      labelStyle.current ??= new M.TextStyle({ fontFamily: LABEL_FONT, fontSize: 14 });
+      const m = M.CanvasTextMetrics.measureText(labelText(n), labelStyle.current);
+      z = { w: m.width, h: m.height };
+      labelSize.current.set(n, z);
     }
+    return z;
+  };
+
+  const labelFor = (n: GNode): Text => {
+    const p = pixi.current!;
+    let t = p.labelCache.get(n);
+    if (t) {
+      // LRU touch: re-insert so the Map's iteration order is least-recently-used first.
+      p.labelCache.delete(n);
+      p.labelCache.set(n, t);
+      return t;
+    }
+    // Obsidian's node label style: fontSize 14 (+ getSize()/4 applied via the
+    // per-node scale), default weight, no outline, resolution 2.
+    t = new mod.current!.Text({
+      text: labelText(n),
+      style: {
+        fontFamily: LABEL_FONT,
+        fontSize: 14,
+        fill: p.cols.textStrong,
+      },
+      resolution: 2,
+    });
+    t.anchor.set(0.5, 0);
+    t.visible = false;
+    p.labelLayer.addChild(t);
+    p.labelCache.set(n, t);
     return t;
+  };
+
+  const destroyLabels = () => {
+    const p = pixi.current;
+    if (!p) return;
+    for (const t of p.labelCache.values()) t.destroy();
+    p.labelCache.clear();
+    labelSize.current.clear();
+    p.visibleLabels = [];
+  };
+
+  const trimLabelCache = () => {
+    const p = pixi.current!;
+    if (p.labelCache.size <= LABEL_CACHE_MAX) return;
+    const shown = new Set(p.visibleLabels);
+    for (const [n, t] of p.labelCache) {
+      if (p.labelCache.size <= LABEL_CACHE_KEEP) break;
+      if (shown.has(t)) continue;
+      t.destroy();
+      p.labelCache.delete(n);
+    }
   };
 
   const updateLabels = () => {
@@ -476,16 +542,21 @@ export default function GraphView() {
     // alpha, further multiplied by each node's hover-fade; hover is always 1.
     const textAlpha = Math.max(0, Math.min(1, Math.log2(e) + 1 - s.textFade));
 
+    // Fully faded and nothing hovered: just hide whatever was visible.
+    if (textAlpha <= 0.001 && !h) {
+      for (const t of p.visibleLabels) t.visible = false;
+      p.visibleLabels = [];
+      return;
+    }
+
     const cand: { n: GNode; sx: number; sy: number; a: number }[] = [];
-    if (textAlpha > 0.001 || h) {
-      for (const n of nodesRef.current) {
-        const a = n === h ? 1 : textAlpha * (n.fade ?? 1);
-        if (a <= 0.02) continue;
-        const sx = (n.x ?? 0) * k + cx;
-        const sy = (n.y ?? 0) * k + cy;
-        if (sx < -100 || sx > W + 100 || sy < -60 || sy > H + 60) continue;
-        cand.push({ n, sx, sy, a });
-      }
+    for (const n of nodesRef.current) {
+      const a = n === h ? 1 : textAlpha * (n.fade ?? 1);
+      if (a <= 0.02) continue;
+      const sx = (n.x ?? 0) * k + cx;
+      const sy = (n.y ?? 0) * k + cy;
+      if (sx < -100 || sx > W + 100 || sy < -60 || sy > H + 60) continue;
+      cand.push({ n, sx, sy, a });
     }
     // Label pool is bounded; prefer the hovered node, then high-degree nodes.
     cand.sort((u, v) => (v.n === h ? 1 : 0) - (u.n === h ? 1 : 0) || v.n.deg - u.n.deg);
@@ -494,13 +565,42 @@ export default function GraphView() {
     // Declutter: candidates are sorted hovered-first then by degree, so skip any
     // label that would overlap one already placed — hubs keep their labels and
     // the rest appear as you zoom in and they spread apart.
-    const placed: { l: number; r: number; t: number; b: number }[] = [];
-    let li = 0;
+    // Boxes come from cached text metrics (no Text created), one grid-based
+    // declutter pass decides which are placed (same result as a pairwise scan
+    // in priority order), and only placed labels get a per-node Text — at most
+    // LABEL_CREATE_CAP new ones per frame, the rest appear on following frames.
+    const boxes: LabelBox[] = [];
+    const geo: { sc: number; x: number; y: number }[] = [];
+    let forceIdx = -1;
     for (let ci = 0; ci < MAX; ci++) {
-      const { n, sx, sy, a } = cand[ci];
-      const label = n.label.length > 44 ? n.label.slice(0, 42) + '…' : n.label;
-      const t = ensureLabel(li++);
-      if (t.text !== label) t.text = label;
+      const { n, sx, sy } = cand[ci];
+      const isH = n === h;
+      if (isH) forceIdx = ci;
+      // Obsidian: labels live in world space with scale = nodeScale and font
+      // size 14 + getSize()/4, i.e. they shrink with √zoom exactly like nodes;
+      // a hovered label never shrinks below 1 device pixel per font unit.
+      const r = nodeRadius(n, s);
+      const fontMul = (14 + r / 4) / 14;
+      const sc = (isH && e < 1 ? 1 / dpr : rs) * fontMul;
+      const x = sx;
+      const y = sy + (r + 5) * rs + (isH ? 15 / dpr : 0);
+      const z = sizeOf(n);
+      const w = z.w * sc;
+      geo.push({ sc, x, y });
+      boxes.push({ l: x - w / 2, r: x + w / 2, t: y, b: y + z.h * sc, force: isH });
+    }
+    const accepted = declutter(boxes);
+    const { show, pending } = pickLabelsToShow(
+      accepted,
+      (ci) => p.labelCache.has(cand[ci].n),
+      LABEL_CREATE_CAP,
+      forceIdx,
+    );
+    const shown: Text[] = [];
+    for (let ci = 0; ci < MAX; ci++) {
+      if (!show[ci]) continue;
+      const { n } = cand[ci];
+      const t = labelFor(n);
       const isH = n === h;
       // Keep the label ink in step with the active theme: a live theme switch must repaint
       // text that is neither hovered nor newly created. Guarded so it rewrites only on change
@@ -512,25 +612,20 @@ export default function GraphView() {
         hv._hv = isH;
         t.style.fill = wantFill;
       }
-      // Obsidian: labels live in world space with scale = nodeScale and font
-      // size 14 + getSize()/4, i.e. they shrink with √zoom exactly like nodes;
-      // a hovered label never shrinks below 1 device pixel per font unit.
-      const r = nodeRadius(n, s);
-      const fontMul = (14 + r / 4) / 14;
-      const sc = (isH && e < 1 ? 1 / dpr : rs) * fontMul;
-      t.scale.set(sc);
-      t.x = sx;
-      t.y = sy + (r + 5) * rs + (isH ? 15 / dpr : 0);
-      const box = { l: t.x - t.width / 2, r: t.x + t.width / 2, t: t.y, b: t.y + t.height };
-      if (!isH && placed.some((o) => box.l < o.r && box.r > o.l && box.t < o.b && box.b > o.t)) {
-        li--; // give the pooled Text back; it's reused (or hidden) below
-        continue;
-      }
-      placed.push(box);
-      t.alpha = a;
+      t.scale.set(geo[ci].sc);
+      t.x = geo[ci].x;
+      t.y = geo[ci].y;
       t.visible = true;
+      t.alpha = cand[ci].a;
+      shown.push(t);
     }
-    for (let i = li; i < p.labels.length; i++) p.labels[i].visible = false;
+    // Hide whatever was visible last frame but isn't accepted now.
+    const now = new Set(shown);
+    for (const t of p.visibleLabels) if (!now.has(t)) t.visible = false;
+    p.visibleLabels = shown;
+    trimLabelCache();
+    // Labels skipped by the per-frame creation cap appear over the next frames.
+    if (pending > 0) scheduleRender(false);
   };
 
   // ---- scene (re)build ----------------------------------------------------
@@ -553,6 +648,24 @@ export default function GraphView() {
       for (const sp of p.sprites.values()) sp.destroy();
       p.sprites.clear();
       p.nodeLayer.removeChildren();
+      destroyLabels(); // cache is keyed by node objects, which change on rebuild
+      if (p.edges) {
+        p.edges.layer.destroy();
+        p.edges = null;
+      }
+      {
+        const nodes = nodesRef.current;
+        const links = linksRef.current;
+        const src = new Uint32Array(links.length);
+        const tgt = new Uint32Array(links.length);
+        for (let e = 0; e < links.length; e++) {
+          src[e] = (links[e].source as GNode).i;
+          tgt[e] = (links[e].target as GNode).i;
+        }
+        const layer = createEdgeLayer(mod.current!, links.length);
+        p.edgeLayer.addChild(layer.base, layer.highlight, layer.arrows);
+        p.edges = { layer, src, tgt, xs: new Float32Array(nodes.length), ys: new Float32Array(nodes.length) };
+      }
 
       for (const n of nodesRef.current) {
         const sp = new Sprite(p.tex);
@@ -565,7 +678,7 @@ export default function GraphView() {
         p.nodeLayer.addChild(sp);
         p.sprites.set(n, sp);
       }
-      if (!userMoved.current) resetCamera();
+      if (!userMoved.current && !warmRef.current) resetCamera();
       resizeRenderer();
       fullDirty.current = true;
       scheduleRender(true);
@@ -636,6 +749,26 @@ export default function GraphView() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [theme]);
 
+  // ---- layout worker: one per mount -------------------------------------
+  useEffect(() => {
+    const w = new Worker(new URL('../workers/graphSim.worker.ts', import.meta.url), { type: 'module' });
+    w.onmessage = (e: MessageEvent<TickMessage>) => {
+      const msg = e.data;
+      if (msg.gen !== genRef.current) return; // stale tick from a previous build
+      pendingTick.current = msg;
+      alphaRef.current = msg.alpha;
+      scheduleRender(true);
+    };
+    workerRef.current = w;
+    return () => {
+      w.terminate();
+      workerRef.current = null;
+      genRef.current++;
+      pendingTick.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   // ---- init pixi (once) ---------------------------------------------------
   useEffect(() => {
     let destroyed = false;
@@ -675,12 +808,10 @@ export default function GraphView() {
       }
       app.ticker.stop();
       const world = new PIXI.Container();
-      const edges = new PIXI.Graphics();
-      const arrows = new PIXI.Graphics();
+      const edgeLayer = new PIXI.Container();
       const nodeLayer = new PIXI.Container();
       const labelLayer = new PIXI.Container();
-      world.addChild(edges);
-      world.addChild(arrows);
+      world.addChild(edgeLayer);
       world.addChild(nodeLayer);
       app.stage.addChild(world);
       app.stage.addChild(labelLayer);
@@ -689,7 +820,80 @@ export default function GraphView() {
       const tex = app.renderer.generateTexture({ target: cg, resolution: 2, antialias: true });
       cg.destroy();
 
-      pixi.current = { app, world, edges, arrows, nodeLayer, labelLayer, tex, sprites: new Map(), labels: [], cols: getCols() };
+      // Warm every Pixi pipeline (batch shader for Sprite/Text, mesh shader for the edge
+      // and arrow meshes) in its own frame, so first-use shader compile/link is not
+      // lumped into the first real graph frame. Drawn to the CANVAS (default target), not
+      // an offscreen texture: some backends (e.g. SwiftShader) key pipelines on the
+      // attachment format and compile lazily at first draw. Pixi skips a renderable when
+      // groupAlpha / worldAlpha is 0 (Container.isRenderable, RenderGroup.isRenderable), so
+      // use a tiny non-zero alpha (quantised to 1/255 in the vertex colour) to keep the draw
+      // effectively invisible. The next real render clears the canvas.
+      // warm the GL pipelines before the first real frame, in one task: a throwaway
+      // scene holding every renderable the view uses (node sprite, label Text, edge mesh
+      // with its highlight and arrows). One draw hits all of them, so the renderer's
+      // lazy compile/link happens here instead of on the graph's opening frame.
+      const WARM_ALPHA = 0.004;
+      const edgeInput = (arrows: boolean, hovered: number) => ({
+        xs: [2, 12],
+        ys: [2, 12],
+        src: new Uint32Array([0]),
+        tgt: new Uint32Array([1]),
+        hovered,
+        bloom: false,
+        linkThickness: 1,
+        k: 4,
+        dpr: 1,
+        arrows,
+        radiusOf: () => 2,
+        edgeColor: 0xffffff,
+        hlColor: 0xffffff,
+      });
+      try {
+        const root = new PIXI.Container();
+        const sprite = new PIXI.Sprite(tex);
+        sprite.scale.set(0.5);
+        const text = new PIXI.Text({
+          text: 'A',
+          style: { fontFamily: LABEL_FONT, fontSize: 14, fill: 0xffffff },
+          resolution: 2,
+        });
+        const layer = createEdgeLayer(PIXI, 1);
+        layer.update(edgeInput(true, 0)); // hovered=0 → highlight drawn; arrows on
+        root.addChild(sprite, text, layer.base, layer.highlight, layer.arrows);
+        root.alpha = WARM_ALPHA;
+        root.position.set(8, 8);
+        try {
+          app.renderer.render({ container: root });
+          // Drain the GL command queue inside this task so a pipeline's compile/link cost
+          // is paid here and not lumped into the next sync point.
+          (app.renderer as unknown as { gl?: { finish?: () => void } }).gl?.finish?.();
+        } finally {
+          root.destroy();
+          sprite.destroy();
+          text.destroy({ texture: true });
+          layer.destroy();
+        }
+      } catch (e) {
+        console.warn('[graph] pipeline warm-up failed', e);
+      }
+      if (destroyed) {
+        app.destroy(true, { children: true, texture: true });
+        return;
+      }
+
+      pixi.current = {
+        app,
+        world,
+        edgeLayer,
+        nodeLayer,
+        labelLayer,
+        tex,
+        sprites: new Map(),
+        labelCache: new Map(),
+        visibleLabels: [],
+        edges: null,
+        cols: getCols(),
+      };
       buildScene(); // builds from current data (or nothing yet)
     })();
     return () => {
@@ -697,6 +901,9 @@ export default function GraphView() {
       if (rafRef.current) cancelAnimationFrame(rafRef.current);
       const p = pixi.current;
       if (p) {
+        destroyLabels();
+        p.edges?.layer.destroy();
+        p.edges = null;
         p.app.destroy(true, { children: true, texture: true });
         pixi.current = null;
       }
@@ -766,21 +973,20 @@ export default function GraphView() {
     const raw = rawRef.current;
     if (!raw) return;
     const s = sref.current;
-    let sim: Simulation<GNode, GLink> | null = null;
 
     try {
       const byId = new Map<string, GNode>();
       for (const n of raw.nodes) {
         if (n.kind === 'attachment' && !s.attachments) continue;
         if (n.kind === 'unresolved' && s.existingOnly) continue;
-        byId.set(n.id, { id: n.id, label: n.label, kind: n.kind, tags: n.tags ?? [], deg: 0 });
+        byId.set(n.id, { id: n.id, label: n.label, kind: n.kind, tags: n.tags ?? [], deg: 0, i: 0 });
       }
       if (s.tags) {
         for (const n of raw.nodes) {
           if (!byId.has(n.id) || !n.tags) continue;
           for (const tag of n.tags) {
             const id = `tag:${tag}`;
-            if (!byId.has(id)) byId.set(id, { id, label: '#' + tag, kind: 'tag', tags: [], deg: 0 });
+            if (!byId.has(id)) byId.set(id, { id, label: '#' + tag, kind: 'tag', tags: [], deg: 0, i: 0 });
           }
         }
       }
@@ -842,6 +1048,11 @@ export default function GraphView() {
       nodeList.forEach((n) => (n.fade = 1));
       adjRef.current = adj;
 
+      const prevPos = new Map<string, { x: number; y: number }>();
+      for (const n of nodesRef.current) {
+        if (Number.isFinite(n.x) && Number.isFinite(n.y)) prevPos.set(n.id, { x: n.x!, y: n.y! });
+      }
+      const hadNodes = nodesRef.current.length > 0;
       nodesRef.current = nodeList;
       linksRef.current = linkList;
       setBuildError(null);
@@ -855,46 +1066,52 @@ export default function GraphView() {
       const W = wrap.clientWidth || 900;
       const H = wrap.clientHeight || 600;
 
-      // Obsidian spawns every node at the origin and lets the sim "big-bang"
-      // outward at fixed zoom. A tiny phyllotaxis disc at the center reproduces
-      // that bloom without degenerate coincident points.
-      nodeList.forEach((n, i) => {
-        const r = 2 * Math.sqrt(i + 0.5);
-        const a = i * 2.39996; // golden angle
-        n.x = W / 2 + Math.cos(a) * r;
-        n.y = H / 2 + Math.sin(a) * r;
+      // Position retention: nodes that survive a rebuild keep their spot, new
+      // ones spawn next to a neighbour (else the center). A mostly-retained
+      // layout restarts warm (low alpha, no camera reset / refit). Otherwise
+      // it's Obsidian's "big-bang" from a tiny phyllotaxis disc at the center.
+      nodeList.forEach((n, i) => (n.i = i));
+      const seed = seedPositions(nodeList, prevPos, W, H, (i) => {
+        const set = adj.get(nodeList[i]);
+        return set ? [...set].map((m) => m.i) : [];
       });
+      nodeList.forEach((n, i) => {
+        n.x = seed.x[i];
+        n.y = seed.y[i];
+      });
+      const warm = hadNodes && seed.retained >= RETAIN_THRESHOLD;
+      warmRef.current = warm;
 
-      // Obsidian's exact simulation (sim.js): d3-force with these params.
-      simRef.current?.stop();
-      sim = forceSimulation<GNode>(nodeList)
-        .force('charge', forceManyBody<GNode>().strength(chargeStrength(s)).theta(0.9).distanceMin(30))
-        .force('link', forceLink<GNode, GLink>(linkList).distance(linkDist(s)).strength(linkStrength(s)))
-        .force('x', forceX(W / 2).strength(centerStr(s)))
-        .force('y', forceY(H / 2).strength(centerStr(s)))
-        .force('collide', forceCollide<GNode>(60).strength(0.5).iterations(1))
-        .alpha(1)
-        .alphaDecay(1 - Math.pow(0.001, 1 / 300))
-        .velocityDecay(0.4);
-      userMoved.current = false;
+      // Obsidian's exact simulation (sim.js) runs in the worker.
+      const gen = ++genRef.current;
+      pendingTick.current = null;
+      if (!warm) userMoved.current = false;
       // Obsidian opens at scale 1 and lets the graph bloom past the edges; on a
       // real vault that leaves most nodes off-screen. Once the layout has mostly
       // settled, ease out (never in) so the whole graph fits — unless the user
-      // already took the camera.
-      let fitted = false;
-      sim.on('tick', () => {
-        if (!fitted && sim && sim.alpha() < 0.1) {
-          fitted = true;
-          if (!userMoved.current) fitToView();
-        }
-        scheduleRender(true);
+      // already took the camera. Not on a warm restart.
+      fittedRef.current = warm;
+      const links = new Uint32Array(linkList.length * 2);
+      linkList.forEach((l, k) => {
+        links[2 * k] = (l.source as GNode).i;
+        links[2 * k + 1] = (l.target as GNode).i;
       });
-      simRef.current = sim;
+      post({
+        type: 'init',
+        gen,
+        nodes: nodeList.map((n) => ({ deg: n.deg, x: n.x ?? 0, y: n.y ?? 0 })),
+        links,
+        params: forceParams(s),
+        W,
+        H,
+        alpha: warm ? 0.3 : 1,
+      });
       setSceneVersion((v) => v + 1); // tell the renderer to (re)create sprites
     } catch (err) {
       console.error('Graph build failed:', err);
-      simRef.current?.stop();
-      simRef.current = null;
+      genRef.current++;
+      pendingTick.current = null;
+      post({ type: 'stop' });
       nodesRef.current = [];
       linksRef.current = [];
       setBuildError('Could not render the graph with the current filters.');
@@ -902,7 +1119,10 @@ export default function GraphView() {
     }
 
     return () => {
-      sim?.stop();
+      // drop any in-flight ticks of this build; the next build re-inits the worker
+      genRef.current++;
+      pendingTick.current = null;
+      post({ type: 'stop' });
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rawVersion, settings.tags, settings.attachments, settings.existingOnly, settings.orphans, settings.search]);
@@ -915,14 +1135,7 @@ export default function GraphView() {
 
   // forces changed → update in place and reheat
   useEffect(() => {
-    const sim = simRef.current;
-    if (!sim) return;
-    const s = sref.current;
-    (sim.force('charge') as ReturnType<typeof forceManyBody<GNode>> | undefined)?.strength(chargeStrength(s));
-    (sim.force('link') as ReturnType<typeof forceLink<GNode, GLink>> | undefined)?.distance(linkDist(s)).strength(linkStrength(s));
-    (sim.force('x') as ReturnType<typeof forceX<GNode>> | undefined)?.strength(centerStr(s));
-    (sim.force('y') as ReturnType<typeof forceY<GNode>> | undefined)?.strength(centerStr(s));
-    sim.alpha(0.3).restart(); // Obsidian posts alpha .3 on force changes
+    post({ type: 'forces', params: forceParams(sref.current) }); // worker reheats to alpha .3, like Obsidian
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [settings.repelForce, settings.linkForce, settings.linkDistance, settings.centerForce]);
 
@@ -1011,7 +1224,7 @@ export default function GraphView() {
         st.px = p.x;
         st.py = p.y;
         st.moved = 0;
-        // Long-press on a node grabs it for dragging (d3 fx/fy), like the
+        // Long-press on a node grabs it for dragging (pinned in the worker), like the
         // mouse drag; moving or lifting before the timer just pans/taps.
         const n = nodeAt(p.x, p.y);
         st.grabNode = n && n.kind !== 'tag' ? n : null;
@@ -1021,9 +1234,9 @@ export default function GraphView() {
             if (st.mode === 'pan' && st.moved < 12 && st.grabNode) {
               st.mode = 'node';
               const w = toWorld(st.px, st.py);
-              st.grabNode.fx = w.x;
-              st.grabNode.fy = w.y;
-              simRef.current?.alphaTarget(0.3).restart();
+              st.grabNode.x = w.x;
+              st.grabNode.y = w.y;
+              post({ type: 'pin', i: st.grabNode.i, x: w.x, y: w.y });
               flyNode.current = null;
               setHover(st.grabNode); // keep the node's relations lit while dragging
             }
@@ -1032,7 +1245,7 @@ export default function GraphView() {
       } else if (st.pts.size >= 2) {
         if (st.timer) { clearTimeout(st.timer); st.timer = undefined; }
         if (st.grabNode) {
-          if (st.mode === 'node') { st.grabNode.fx = undefined; st.grabNode.fy = undefined; simRef.current?.alphaTarget(0); setHover(null); }
+          if (st.mode === 'node') { post({ type: 'unpin', i: st.grabNode.i }); setHover(null); }
           st.grabNode = null;
         }
         const m = mid();
@@ -1051,8 +1264,9 @@ export default function GraphView() {
       if (st.mode === 'node' && st.grabNode && st.pts.size === 1) {
         const p = [...st.pts.values()][0];
         const w = toWorld(p.x, p.y);
-        st.grabNode.fx = w.x;
-        st.grabNode.fy = w.y;
+        st.grabNode.x = w.x;
+        st.grabNode.y = w.y;
+        post({ type: 'move', i: st.grabNode.i, x: w.x, y: w.y });
         st.px = p.x;
         st.py = p.y;
         st.moved = 999; // never treat as a tap
@@ -1087,10 +1301,8 @@ export default function GraphView() {
       if (st.pts.size === 0) {
         if (st.timer) { clearTimeout(st.timer); st.timer = undefined; }
         if (st.mode === 'node' && st.grabNode) {
-          st.grabNode.fx = undefined;
-          st.grabNode.fy = undefined;
+          post({ type: 'unpin', i: st.grabNode.i });
           st.grabNode = null;
-          simRef.current?.alphaTarget(0);
           setHover(null); // touch has no mousemove to clear the highlight
         }
         if (st.mode === 'pan' && st.moved < 10) {
@@ -1175,9 +1387,9 @@ export default function GraphView() {
     scheduleRender(false);
   };
 
-  // Node drag (dragNode): pinching a node with the mouse sets d3 fx/fy and
-  // reheats the sim (alphaTarget .3, like Obsidian's panel); releasing clears
-  // the pin so physics resumes. Clicks without movement still open the note.
+  // Node drag (dragNode): pinching a node with the mouse pins it in the worker
+  // sim (which reheats, alphaTarget .3, like Obsidian's panel); releasing
+  // unpins so physics resumes. Clicks without movement still open the note.
   const toWorld = (clientX: number, clientY: number) => {
     const rect = canvasRef.current!.getBoundingClientRect();
     const { x: cx, y: cy, k } = cam.current;
@@ -1188,9 +1400,9 @@ export default function GraphView() {
     drag.current = { px: e.clientX, py: e.clientY, moved: 0, dragNode: n ?? undefined };
     if (n && n.kind !== 'tag') {
       const w = toWorld(e.clientX, e.clientY);
-      n.fx = w.x; n.fy = w.y;
+      n.x = w.x; n.y = w.y;
       dragNode.current = n;
-      simRef.current?.alphaTarget(0.3).restart();
+      post({ type: 'pin', i: n.i, x: w.x, y: w.y });
       flyNode.current = null;
       setHover(n); // highlight the node + its edges while dragging (Obsidian parity)
     }
@@ -1204,8 +1416,9 @@ export default function GraphView() {
       drag.current.moved += Math.abs(dx) + Math.abs(dy);
       if (dragNode.current) {
         const w = toWorld(e.clientX, e.clientY);
-        dragNode.current.fx = w.x;
-        dragNode.current.fy = w.y;
+        dragNode.current.x = w.x;
+        dragNode.current.y = w.y;
+        post({ type: 'move', i: dragNode.current.i, x: w.x, y: w.y });
         userMoved.current = true;
         scheduleRender(true);
       } else {
@@ -1223,10 +1436,8 @@ export default function GraphView() {
     const d = drag.current;
     drag.current = null;
     if (dragNode.current) {
-      dragNode.current.fx = undefined;
-      dragNode.current.fy = undefined;
+      post({ type: 'unpin', i: dragNode.current.i });
       dragNode.current = null;
-      simRef.current?.alphaTarget(0);
     }
     if (d && d.moved < 5) {
       const n = nodeAt(e.clientX, e.clientY);
@@ -1311,7 +1522,7 @@ export default function GraphView() {
             patch={patch}
             reset={reset}
             onClose={() => setPanelOpen(false)}
-            onAnimate={() => simRef.current?.alpha(0.9).restart()}
+            onAnimate={() => post({ type: 'reheat', alpha: 0.9 })}
           />
         )}
       </div>
@@ -1338,6 +1549,23 @@ function FilterPanel({
   onClose: () => void;
   onAnimate: () => void;
 }) {
+  // Local text so typing stays instant; the (expensive) graph rebuild fires after 200 ms idle.
+  const [searchText, setSearchText] = useState(s.search);
+  const searchTimer = useRef<number>();
+  useEffect(() => {
+    // external change (e.g. reset) → sync, dropping any pending debounced patch
+    if (searchTimer.current) {
+      clearTimeout(searchTimer.current);
+      searchTimer.current = undefined;
+    }
+    setSearchText(s.search);
+  }, [s.search]);
+  useEffect(
+    () => () => {
+      if (searchTimer.current) clearTimeout(searchTimer.current);
+    },
+    [],
+  );
   const addGroup = () =>
     patch({
       groups: [...s.groups, { query: '', color: GROUP_COLORS[s.groups.length % GROUP_COLORS.length] }],
@@ -1364,8 +1592,16 @@ function FilterPanel({
         <input
           className="text-input"
           placeholder="Search files..."
-          value={s.search}
-          onChange={(e) => patch({ search: e.target.value })}
+          value={searchText}
+          onChange={(e) => {
+            const v = e.target.value;
+            setSearchText(v);
+            if (searchTimer.current) clearTimeout(searchTimer.current);
+            searchTimer.current = window.setTimeout(() => {
+              searchTimer.current = undefined;
+              patch({ search: v });
+            }, 200);
+          }}
         />
         <Toggle label="Tags" checked={s.tags} onChange={(v) => patch({ tags: v })} />
         <Toggle label="Attachments" checked={s.attachments} onChange={(v) => patch({ attachments: v })} />
