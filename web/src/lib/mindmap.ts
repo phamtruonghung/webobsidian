@@ -2,7 +2,8 @@
 import type { IssueRecord, TaskRecord } from './api';
 import { columnIdFor, findKeyBlock, normaliseStatus, serializeValue, writeFrontmatterKeys } from './tasks';
 
-export type NodeKind = 'root' | 'issue' | 'task' | 'unlinked';
+// 'root' is an invisible container (never rendered); 'issues' / 'tasks' are the two far-left corner nodes.
+export type NodeKind = 'root' | 'issues' | 'tasks' | 'issue' | 'task';
 
 export interface Progress {
   done: number;
@@ -10,7 +11,7 @@ export interface Progress {
 }
 
 export interface MindNode {
-  id: string; // vault path for issue/task; '__root__' / '__unlinked__' for virtual nodes
+  id: string; // vault path for issue/task; '__root__' / '__issues__' / '__tasks__' for virtual nodes
   kind: NodeKind;
   title: string;
   record: IssueRecord | TaskRecord | null;
@@ -20,7 +21,24 @@ export interface MindNode {
 }
 
 export const ROOT_ID = '__root__';
-export const UNLINKED_ID = '__unlinked__';
+export const ISSUES_ID = '__issues__';
+export const TASKS_ID = '__tasks__';
+
+/** The two visible corner nodes (virtual, no note behind them). */
+export function isCorner(n: MindNode): boolean {
+  return n.kind === 'issues' || n.kind === 'tasks';
+}
+
+export type CardStatus = 'open' | 'in-progress' | 'blocked' | 'done' | 'unknown';
+
+/** Status id used for the whole-card colour: canonical id, or 'unknown' for anything else. Corners have none. */
+export function cardStatus(n: MindNode): CardStatus | null {
+  let id: string;
+  if (n.kind === 'task') id = columnIdFor(n.record as TaskRecord);
+  else if (n.kind === 'issue') id = normaliseStatus((n.record as IssueRecord).statusRaw);
+  else return null;
+  return id === 'open' || id === 'in-progress' || id === 'blocked' || id === 'done' ? id : 'unknown';
+}
 
 function isDoneTask(t: TaskRecord): boolean {
   return columnIdFor(t) === 'done';
@@ -30,13 +48,10 @@ function byTitleThenPath(a: MindNode, b: MindNode): number {
   return a.title.localeCompare(b.title) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 }
 
-/** Virtual root → issues → task tree (+ a virtual "Unlinked" group). FR-25.1. */
+/** Hidden root → [Issues corner → issues → tasks, Tasks corner → unplaced tasks]. Every task is mapped. FR-25.1. */
 export function buildForest(issues: IssueRecord[], tasks: TaskRecord[]): MindNode {
   const issueByPath = new Map(issues.map((i) => [i.path, i]));
-  // Tasks that declare neither `issue` nor `parent` never appear on the map.
-  const included = tasks
-    .filter((t) => t.issueRaw != null || t.parentRaw != null)
-    .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  const included = [...tasks].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   const taskByPath = new Map(included.map((t) => [t.path, t]));
 
   // Resolved parent edges (task -> task), then cut cycles at the closing edge.
@@ -80,15 +95,16 @@ export function buildForest(issues: IssueRecord[], tasks: TaskRecord[]): MindNod
   }
   const issueNodes = new Map<string, MindNode>();
   for (const i of issues) issueNodes.set(i.path, mk(i.path, 'issue', i.title, i));
-  const unlinked = mk(UNLINKED_ID, 'unlinked', 'Unlinked', null);
-  const root = mk(ROOT_ID, 'root', 'Issues', null);
+  const issuesCorner = mk(ISSUES_ID, 'issues', 'Issues', null);
+  const tasksCorner = mk(TASKS_ID, 'tasks', 'Tasks', null);
+  const root = mk(ROOT_ID, 'root', 'Root', null);
 
   for (const t of included) {
     const node = taskNodes.get(t.path)!;
     const p = parentOf.get(t.path);
     if (p) taskNodes.get(p)!.children.push(node);
     else if (t.issue && issueNodes.has(t.issue)) issueNodes.get(t.issue)!.children.push(node);
-    else unlinked.children.push(node);
+    else tasksCorner.children.push(node);
   }
 
   const finish = (n: MindNode): Progress => {
@@ -108,8 +124,8 @@ export function buildForest(issues: IssueRecord[], tasks: TaskRecord[]): MindNod
     return n.progress;
   };
 
-  root.children = [...issueNodes.values()].sort(byTitleThenPath);
-  if (unlinked.children.length) root.children.push(unlinked);
+  issuesCorner.children = [...issueNodes.values()];
+  root.children = [issuesCorner, tasksCorner];
   finish(root);
   return root;
 }
@@ -179,6 +195,7 @@ export function layoutForest(
   const step = opts.nodeHeight + opts.rowGap;
   let row = 0;
 
+  // The hidden root is never emitted and draws no edges; its children start at depth 0.
   const place = (n: MindNode, depth: number): PositionedNode => {
     const kids = collapsed.has(n.id) ? [] : n.children;
     const placedKids = kids.map((c) => place(c, depth + 1));
@@ -200,7 +217,8 @@ export function layoutForest(
     }
     return p;
   };
-  place(forest, 0);
+  if (forest.kind === 'root') forest.children.forEach((c) => place(c, 0));
+  else place(forest, 0);
 
   let maxX = 0;
   let maxY = 0;
@@ -225,14 +243,14 @@ export function filterForest(forest: MindNode, opts: { q?: string; hideDone?: bo
 
   const walk = (n: MindNode, inMatch: boolean): MindNode | null => {
     if (hideDone && n.kind === 'task' && isDoneTask(n.record as TaskRecord)) return null;
-    const matched = n.kind !== 'root' && !!q && n.title.toLowerCase().includes(q);
+    const matched = n.kind !== 'root' && !isCorner(n) && !!q && n.title.toLowerCase().includes(q);
     const keepAll = !q || inMatch || matched;
     const kids: MindNode[] = [];
     for (const c of n.children) {
       const k = walk(c, keepAll);
       if (k) kids.push(k);
     }
-    if (n.kind !== 'root' && !keepAll && kids.length === 0) return null;
+    if (n.kind !== 'root' && !isCorner(n) && !keepAll && kids.length === 0) return null;
     return { ...n, children: kids };
   };
   return walk(forest, false) ?? { ...forest, children: [] };

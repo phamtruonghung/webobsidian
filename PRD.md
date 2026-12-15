@@ -1,7 +1,12 @@
 # PRD — WebObsidian
 
 > Product Requirements Document
-> Phiên bản: 1.26 · Cập nhật: 2026-12-15 · Trạng thái: Draft
+> Phiên bản: 1.27 · Cập nhật: 2026-12-15 · Trạng thái: Draft
+> Changelog 1.27 (FR-25 — mind map phủ mọi task, 2 nhóm góc, màu theo trạng thái): **mọi task đều lên map** —
+> vị trí: dưới task cha (`parent`), nếu không thì dưới vấn đề (`issue`), nếu không thì vào nhóm **Tasks**.
+> Hai **nhóm góc** ảo **Issues** và **Tasks** (không phải note trong vault) luôn hiện, có badge đếm, thu gọn
+> được, không có thao tác; thay nhóm "Unlinked". Cả thẻ vấn đề/task tô màu theo trạng thái (viền trái +
+> nền nhạt + chấm; `waiting`→blocked) và toolbar có **legend** 4 trạng thái chuẩn.
 > Changelog 1.26 (FR-25 — Issue mind map, theo yêu cầu người dùng): view mới **Issue map** (`mindmap://view`,
 > route `/mindmap`) vẽ các **vấn đề** (note `type: issue`) thành mind map: mỗi vấn đề là một nhánh, dưới đó là
 > cây **việc cần làm** (note `type: task` có `issue: "[[…]]"`) và **việc con** (`parent: "[[…]]"`, lồng nhiều
@@ -1112,6 +1117,13 @@ trên frontmatter — không DB, không sync, không dependency runtime mới.
 - **FR-25.3 · Điều hướng**: cùng khuôn `graph://view`/`tasks://view` — `MINDMAP_PATH = 'mindmap://view'`,
   `openMindMap()` (tab "Issue map"), route `/mindmap`, icon ribbon riêng, command palette "Open issue mind
   map"; `isViewPath()`, tab restore, history, `urlsync.ts` xử lý như hai view kia.
+- **FR-25.4b · Phủ mọi task, nhóm góc, màu trạng thái** (v1.27): `buildForest` map **mọi** task. Nơi đặt:
+  task cha nếu `parent` resolve được, nếu không thì vấn đề nếu `issue` resolve được, nếu không (kể cả link
+  không resolve) thì nhóm **Tasks**. Hai nhóm góc **Issues** (con = các note vấn đề) và **Tasks** là node ảo,
+  luôn hiện, có badge đếm, thu gọn được, không có card action; thay nhóm "Unlinked". Mỗi thẻ vấn đề/task có
+  `data-status` + class `status-<open|in-progress|blocked|done|unknown>` (qua `normaliseStatus`, alias như
+  `waiting`→blocked); CSS tô viền trái + nền nhạt + chấm, hover/selected/related thắng màu nền; thẻ góc
+  trung tính. Toolbar có legend (`data-testid="mindmap-legend"`) theo `CANONICAL_STATUSES`.
 - **FR-25.4 · Bố cục & hiển thị** (logic thuần `web/src/lib/mindmap.ts`, test không cần DOM):
   - Cây **trái → phải**: node gốc ảo "Issues" ở giữa trái, mỗi vấn đề một nhánh, dưới đó cây task. Layout
     "tidy tree" tự viết (mỗi lá một hàng, cha căn giữa các con; cột theo độ sâu) — **không** force layout,

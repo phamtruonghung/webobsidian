@@ -4,7 +4,7 @@
 > Quy ước: `[ ]` chưa làm · `[~]` đang làm · `[x]` xong.
 > Cập nhật file này **mỗi khi** một mục thay đổi trạng thái.
 
-Cập nhật lần cuối: 2026-12-15 (Phase 48 — Issue mind map: vấn đề, việc cần làm, việc con, liên hệ `related` — FR-25, xong M48.1–M48.5). Trước đó 2026-12-15 (Phase 47 — hiệu năng Graph view: sim trong Web Worker, edge bằng Mesh buffer, declutter lưới, giữ vị trí khi lọc: FR-24, xong `[x]`). Trước đó 2026-11-05 (Phase 46 — template picker liệt kê mọi thư mục `templates` thay vì thư mục đầu tiên: FR-17, issue #64; sửa dòng "Checked:" của `templates-empty` render literal thẻ HTML, issue #66)
+Cập nhật lần cuối: 2026-12-15 (Phase 48 — M48.6: mind map phủ mọi task, nhóm góc Issues/Tasks, màu trạng thái + legend, FR-25). Trước đó 2026-12-15 (Phase 48 — Issue mind map: vấn đề, việc cần làm, việc con, liên hệ `related` — FR-25, xong M48.1–M48.5). Trước đó 2026-12-15 (Phase 47 — hiệu năng Graph view: sim trong Web Worker, edge bằng Mesh buffer, declutter lưới, giữ vị trí khi lọc: FR-24, xong `[x]`). Trước đó 2026-11-05 (Phase 46 — template picker liệt kê mọi thư mục `templates` thay vì thư mục đầu tiên: FR-17, issue #64; sửa dòng "Checked:" của `templates-empty` render literal thẻ HTML, issue #66)
 
 ---
 
@@ -859,8 +859,15 @@ Cập nhật lần cuối: 2026-12-15 (Phase 48 — Issue mind map: vấn đề,
 - [x] M48.4 Thao tác trên node: tạo vấn đề/task/việc con, đổi trạng thái, nối/gỡ `related`, đổi `title`, xoá
       (cả hậu duệ, vào thùng rác), bàn phím
 - [x] M48.5 Kiểm chứng: typecheck + `npm test` + Chromium headless end-to-end (đối chiếu file trên đĩa)
+- [x] M48.6 Mọi task lên map (task cha > vấn đề > nhóm Tasks), hai nhóm góc ảo Issues/Tasks thay "Unlinked"
+      (luôn hiện, badge đếm, thu gọn, không action), màu cả thẻ theo trạng thái + legend toolbar; test
+      `cardStatus` + typecheck/test/build
 
 ### Nhật ký tiến độ
+- 2026-12-15 (Phase 48 — M48.6, FR-25): `buildForest` map mọi task; nơi đặt = task cha, else vấn đề, else nhóm
+  Tasks. Hai nhóm góc ảo Issues/Tasks (luôn hiện, badge đếm, thu gọn, không action) thay "Unlinked". Thẻ
+  có `data-status`/`status-<id>` (helper `cardStatus`, `waiting`→blocked), CSS viền trái + nền nhạt + chấm,
+  override theme tối, hover/selected/related thắng tint; legend toolbar `mindmap-legend`. PRD 1.27.
 - 2026-12-15 (Phase 48 — M48.3–M48.5 xong, FR-25): `MINDMAP_PATH`/`openMindMap()`/route `/mindmap`, ribbon,
   command palette "Open issue mind map"; `MindMapView.tsx` — thẻ HTML theo `layoutForest`, cạnh cây SVG
   cong, cung `related` nét đứt, thu gọn ▸/▾, pan/zoom bằng CSS transform trên một wrapper (không re-render
