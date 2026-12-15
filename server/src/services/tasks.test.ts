@@ -272,6 +272,15 @@ describe('linkTarget / task issue+parent (FR-25)', () => {
     expect(r.parent).toBeNull();
     expect(r.parentRaw).toBe('[[gone]]');
   });
+
+  it('body links: linksRaw at index time, links resolved deduped/self/dangling dropped', () => {
+    const t = taskRecordFrom('T/a.md', note('T/a.md', '---\ntype: task\n---\nsee [[foo]] [[foo]] [[T/a]] [[gone]] [[bar|x]]'))!;
+    expect(t.links).toEqual([]);
+    expect(t.linksRaw).toEqual(expect.arrayContaining(['foo', 'gone', 'bar']));
+    const map: Record<string, string> = { foo: 'N/foo.md', 'T/a': 'T/a.md', bar: 'N/foo.md' };
+    const [r] = resolveTaskLinks([t], (x) => map[x]);
+    expect(r.links).toEqual(['N/foo.md']);
+  });
 });
 
 describe('issueRecordFrom (FR-25)', () => {
@@ -302,5 +311,13 @@ describe('issueRecordFrom (FR-25)', () => {
     const out = resolveIssues([a, b], (x) => map[x]);
     expect(out[0].related).toEqual(['I/b.md']);
     expect(out[0].relatedRaw).toHaveLength(5);
+  });
+
+  it('body links: linksRaw kept, links resolved deduped/self/dangling dropped', () => {
+    const a = issueRecordFrom('I/a.md', note('I/a.md', '---\ntype: issue\n---\n[[x]] [[x]] [[a]] [[nope]] [[y]]'))!;
+    expect(a.links).toEqual([]);
+    expect(a.linksRaw).toEqual(expect.arrayContaining(['x', 'a', 'nope', 'y']));
+    const map: Record<string, string> = { x: 'N/x.md', a: 'I/a.md', y: 'N/y.md' };
+    expect(resolveIssues([a], (t) => map[t])[0].links).toEqual(['N/x.md', 'N/y.md']);
   });
 });

@@ -1,5 +1,5 @@
 import type { ParsedNote } from './markdown.js';
-import { isTemplatePath, normaliseStatus, scalarToField, linkTarget, rawLink } from './tasks.js';
+import { isTemplatePath, normaliseStatus, scalarToField, linkTarget, rawLink, resolveBodyLinks } from './tasks.js';
 
 /**
  * Issues (PRD FR-25) — pure logic over `type: issue` notes, no I/O.
@@ -13,6 +13,8 @@ export interface IssueRecord {
   statusRaw: string | null;
   related: string[]; // resolved vault paths, deduped, self dropped (request time)
   relatedRaw: string[]; // raw link strings as written
+  links: string[]; // body wikilinks resolved to vault paths, deduped, self dropped, unresolved dropped (request time)
+  linksRaw: string[]; // body wikilink targets as written
   tags: string[];
   created: string | null;
   updated: string | null;
@@ -39,6 +41,8 @@ export function issueRecordFrom(rel: string, note: ParsedNote): IssueRecord | nu
     statusRaw,
     related: [],
     relatedRaw,
+    links: [],
+    linksRaw: [...(note.links ?? [])],
     tags: note.tags,
     created: scalarToField(note.frontmatter?.created),
     updated: scalarToField(note.frontmatter?.updated),
@@ -58,6 +62,6 @@ export function resolveIssues(
       const p = t ? resolve(t) : undefined;
       if (p && p !== i.path && known.has(p)) seen.add(p);
     }
-    return { ...i, related: [...seen] };
+    return { ...i, related: [...seen], links: resolveBodyLinks(i.path, i.linksRaw, resolve) };
   });
 }

@@ -86,6 +86,8 @@ export interface TaskRecord {
   parent: string | null;
   issueRaw: string | null;
   parentRaw: string | null;
+  links: string[]; // body wikilinks resolved to vault paths (deduped, self/unresolved dropped)
+  linksRaw: string[]; // body wikilink targets as written
 }
 
 // Issue mind map (FR-25). Keep in sync with server/src/services/issues.ts's IssueRecord.
@@ -96,6 +98,8 @@ export interface IssueRecord {
   statusRaw: string | null;
   related: string[]; // resolved vault paths
   relatedRaw: string[];
+  links: string[]; // body wikilinks resolved to vault paths (deduped, self/unresolved dropped)
+  linksRaw: string[]; // body wikilink targets as written
   tags: string[];
   created: string | null;
   updated: string | null;

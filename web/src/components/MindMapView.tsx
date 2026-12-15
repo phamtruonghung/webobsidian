@@ -1,22 +1,13 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import type {
-  KeyboardEvent as ReactKeyboardEvent,
-  MouseEvent as ReactMouseEvent,
-  PointerEvent as ReactPointerEvent,
-} from 'react';
 import { useStore, type ContextMenuItem } from '../lib/store';
 import { api, type IssueRecord, type TaskRecord } from '../lib/api';
-import { CANONICAL_STATUSES, columnIdFor, isOverdue, normaliseStatus, setTaskStatus, todayISO } from '../lib/tasks';
+import { CANONICAL_STATUSES, setTaskStatus, todayISO } from '../lib/tasks';
 import { slugify, uniqueNotePath } from '../lib/templates';
 import { findNode } from '../lib/tree';
 import { themedPopupHost } from '../lib/theme';
 import {
-  DEFAULT_LAYOUT_OPTS,
   addRelated,
-  buildForest,
-  cardStatus,
-  descendantPaths,
   newNoteContent,
   readFrontmatterList,
   removeRelated,
@@ -24,45 +15,14 @@ import {
   setFrontmatterTitle,
   wikilinkFor,
   defaultIssueFolder,
-  filterForest,
-  isCorner,
-  layoutForest,
-  relatedEdges,
-  type MindNode,
-  type PositionedNode,
 } from '../lib/mindmap';
+import { buildIssueGraph, filterIssueGraph } from '../lib/issueGraph';
+import IssueNetworkCanvas, { type IssueNetworkCanvasHandle } from './IssueNetworkCanvas';
 
 const ISSUE_FOLDER_KEY = 'wo.mindmap.issueFolder';
-const MIN_ZOOM = 0.2;
-const MAX_ZOOM = 2.5;
-const ARC_MAX = 44; // related arcs bulge left of the issue column, inside the root→issue gap
-
-interface Transform {
-  x: number;
-  y: number;
-  k: number;
-}
-
-/** Write actions (FR-25.5) handed to NodeCard. */
-export interface MindMapActions {
-  onAddChild?: (node: MindNode) => void; // `+` on issue ("Add task") / task ("Add subtask")
-  onMenu?: (node: MindNode, e: ReactMouseEvent) => void; // `⋯` button / right-click
-  onToggleDone?: (node: MindNode, done: boolean) => void; // status checkbox
-  onRename?: (node: MindNode) => void; // double-click on the title
-}
 
 function errorMessage(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
-}
-
-function statusIdOf(node: MindNode): string {
-  if (node.kind === 'task') return columnIdFor(node.record as TaskRecord);
-  if (node.kind === 'issue') return normaliseStatus((node.record as IssueRecord).statusRaw);
-  return 'open';
-}
-
-function statusClass(id: string): string {
-  return ['open', 'in-progress', 'blocked', 'done'].includes(id) ? id : 'unknown';
 }
 
 /** `related` links from the content just read; cached list only if the file has none parseable. */
@@ -79,179 +39,13 @@ function readIssueFolder(): string | null {
   }
 }
 
-// ---------------------------------------------------------------- node card
-
-interface NodeCardProps extends MindMapActions {
-  p: PositionedNode;
-  collapsed: boolean;
-  selected: boolean;
-  relatedHover: boolean;
-  today: string;
-  onSelect: (id: string) => void;
-  onToggleCollapse: (id: string) => void;
-  onOpen: (path: string) => void;
-  onHover: (id: string | null) => void;
+interface Overlay {
+  id: string;
+  x: number; // container coords
+  y: number;
 }
 
-const NodeCard = memo(function NodeCard({
-  p,
-  collapsed,
-  selected,
-  relatedHover,
-  today,
-  onSelect,
-  onToggleCollapse,
-  onOpen,
-  onHover,
-  onAddChild,
-  onMenu,
-  onToggleDone,
-  onRename,
-}: NodeCardProps) {
-  const n = p.node;
-  const openTimer = useRef<number | undefined>(undefined);
-  useEffect(() => () => window.clearTimeout(openTimer.current), []);
-  const style = { left: p.x, top: p.y, width: p.w, height: p.h };
-  const hasKids = n.children.length > 0;
-
-  if (n.kind === 'root' || isCorner(n)) {
-    return (
-      <div
-        className={`mindmap-card mindmap-card-virtual kind-${n.kind} ${selected ? 'is-selected' : ''}`}
-        style={style}
-        tabIndex={0}
-        data-node-id={n.id}
-        data-node-kind={n.kind}
-        onClick={() => onSelect(n.id)}
-      >
-        <span className="mindmap-title mindmap-title-static">{n.title}</span>
-        {isCorner(n) && <span className="mindmap-count">{n.children.length}</span>}
-        {hasKids && (
-          <button
-            type="button"
-            className="mindmap-collapse"
-            data-action="toggle-collapse"
-            title={collapsed ? 'Expand' : 'Collapse'}
-            onClick={(e) => {
-              e.stopPropagation();
-              onToggleCollapse(n.id);
-            }}
-          >
-            {collapsed ? '▸' : '▾'}
-          </button>
-        )}
-      </div>
-    );
-  }
-
-  const task = n.kind === 'task' ? (n.record as TaskRecord) : null;
-  const sid = statusIdOf(n);
-  const overdue = !!task && isOverdue(task, today);
-  const showProgress = n.progress.total > 0;
-  return (
-    <div
-      className={`mindmap-card kind-${n.kind} status-${cardStatus(n) ?? 'unknown'} ${selected ? 'is-selected' : ''} ${relatedHover ? 'is-related-hover' : ''} ${
-        sid === 'done' ? 'is-done' : ''
-      }`}
-      style={style}
-      tabIndex={0}
-      data-node-id={n.id}
-      data-node-kind={n.kind}
-      data-status={cardStatus(n) ?? 'unknown'}
-      data-path={n.id}
-      onClick={() => onSelect(n.id)}
-      onMouseEnter={() => onHover(n.id)}
-      onMouseLeave={() => onHover(null)}
-      onContextMenu={(e) => {
-        if (!onMenu) return;
-        e.preventDefault();
-        onMenu(n, e);
-      }}
-    >
-      <input
-        type="checkbox"
-        className="mindmap-check"
-        data-action="toggle-done"
-        checked={sid === 'done'}
-        title="Mark done"
-        onClick={(e) => e.stopPropagation()}
-        onChange={(e) => onToggleDone?.(n, e.target.checked)}
-      />
-      <span className={`mindmap-dot status-${statusClass(sid)}`} title={sid} />
-      <button
-        type="button"
-        className="mindmap-title"
-        title={n.id}
-        onClick={() => {
-          // Delay so a double-click (rename) can cancel the open.
-          window.clearTimeout(openTimer.current);
-          openTimer.current = window.setTimeout(() => onOpen(n.id), 250);
-        }}
-        onDoubleClick={() => {
-          window.clearTimeout(openTimer.current);
-          onRename?.(n);
-        }}
-      >
-        {n.title}
-      </button>
-      {n.cycle && (
-        <span className="mindmap-cycle" title="parent cycle">
-          ⚠
-        </span>
-      )}
-      <span className="mindmap-meta">
-        {showProgress && (
-          <span className="mindmap-progress" title="done / total subtasks">
-            {n.progress.done}/{n.progress.total}
-          </span>
-        )}
-        {task?.priority && <span className="task-badge task-priority">{task.priority}</span>}
-        {task?.due && <span className={`mindmap-due ${overdue ? 'is-overdue' : ''}`}>{task.due}</span>}
-      </span>
-      <span className="mindmap-actions">
-        <button
-          type="button"
-          className="mindmap-act"
-          data-action="add-child"
-          title={n.kind === 'issue' ? 'Add task' : 'Add subtask'}
-          onClick={(e) => {
-            e.stopPropagation();
-            onAddChild?.(n);
-          }}
-        >
-          +
-        </button>
-        <button
-          type="button"
-          className="mindmap-act"
-          data-action="menu"
-          title="More"
-          onClick={(e) => {
-            e.stopPropagation();
-            onMenu?.(n, e);
-          }}
-        >
-          ⋯
-        </button>
-      </span>
-      {hasKids && (
-        <button
-          type="button"
-          className="mindmap-collapse"
-          data-action="toggle-collapse"
-          title={collapsed ? 'Expand' : 'Collapse'}
-          onClick={(e) => {
-            e.stopPropagation();
-            onToggleCollapse(n.id);
-          }}
-        >
-          {collapsed ? '▸' : '▾'}
-        </button>
-      )}
-    </div>
-  );
-});
-
+// ---------------------------------------------------------------- inline input + picker
 // ---------------------------------------------------------------- inline input + picker
 
 function InlineInput({
@@ -355,6 +149,7 @@ function LinkPicker({
   );
 }
 
+
 // ---------------------------------------------------------------- view
 
 export default function MindMapView() {
@@ -363,8 +158,8 @@ export default function MindMapView() {
   const openContextMenu = useStore((s) => s.openContextMenu);
 
   const [newIssueOpen, setNewIssueOpen] = useState(false);
-  const [addingFor, setAddingFor] = useState<string | null>(null);
-  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [addingFor, setAddingFor] = useState<Overlay | null>(null);
+  const [renaming, setRenaming] = useState<Overlay | null>(null);
   const [linkSource, setLinkSource] = useState<IssueRecord | null>(null);
 
   const [issues, setIssues] = useState<IssueRecord[]>([]);
@@ -377,17 +172,11 @@ export default function MindMapView() {
   const [folder, setFolder] = useState('');
   const [q, setQ] = useState('');
   const [hideDone, setHideDone] = useState(false);
-  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [hoverId, setHoverId] = useState<string | null>(null);
   const [issueFolderPref, setIssueFolderPref] = useState<string | null>(readIssueFolder);
 
-  const viewportRef = useRef<HTMLDivElement | null>(null);
-  const canvasRef = useRef<HTMLDivElement | null>(null);
-  const tf = useRef<Transform>({ x: 24, y: 24, k: 1 });
-  const raf = useRef(0);
-  const fitted = useRef(false);
-  const moved = useRef(false); // user panned/zoomed since the last fit: stop auto-refitting on resize
+  const hostRef = useRef<HTMLDivElement | null>(null);
+  const canvasRef = useRef<IssueNetworkCanvasHandle | null>(null);
   const folderRef = useRef(folder);
   folderRef.current = folder;
   const taskPathsRef = useRef<ReadonlySet<string>>(new Set());
@@ -433,199 +222,30 @@ export default function MindMapView() {
     };
   }, [folder, refresh]);
 
-  // ----- derived (memoised)
-  const today = useMemo(() => todayISO(), []);
-  const forest = useMemo(() => buildForest(issues, tasks), [issues, tasks]);
-  const filtered = useMemo(() => filterForest(forest, { q, hideDone }), [forest, q, hideDone]);
-  const layout = useMemo(() => layoutForest(filtered, collapsed, DEFAULT_LAYOUT_OPTS), [filtered, collapsed]);
-  const edges = useMemo(() => relatedEdges(issues), [issues]);
+  // ----- derived (memoised). The folder scope is already applied server-side to issues.
+  const fullGraph = useMemo(() => buildIssueGraph(issues, tasks), [issues, tasks]);
+  const graph = useMemo(() => filterIssueGraph(fullGraph, { q, hideDone }), [fullGraph, q, hideDone]);
   const issueDefault = useMemo(() => defaultIssueFolder(issues), [issues]);
   const issueFolder = issueFolderPref ?? issueDefault;
 
-  const posById = useMemo(() => new Map(layout.nodes.map((n) => [n.id, n])), [layout]);
-  const neighbours = useMemo(() => {
-    const m = new Map<string, Set<string>>();
-    for (const e of edges) {
-      if (!m.has(e.a)) m.set(e.a, new Set());
-      if (!m.has(e.b)) m.set(e.b, new Set());
-      m.get(e.a)!.add(e.b);
-      m.get(e.b)!.add(e.a);
-    }
-    return m;
-  }, [edges]);
-  const arcs = useMemo(() => {
-    const out: { key: string; a: string; b: string; d: string }[] = [];
-    for (const e of edges) {
-      const pa = posById.get(e.a);
-      const pb = posById.get(e.b);
-      if (!pa || !pb) continue;
-      const y1 = pa.y + pa.h / 2;
-      const y2 = pb.y + pb.h / 2;
-      const bulge = Math.min(ARC_MAX, 14 + Math.abs(y2 - y1) * 0.08);
-      const x = pa.x;
-      out.push({
-        key: `${e.a}|${e.b}`,
-        a: e.a,
-        b: e.b,
-        d: `M ${x} ${y1} C ${x - bulge} ${y1}, ${x - bulge} ${y2}, ${x} ${y2}`,
-      });
-    }
-    return out;
-  }, [edges, posById]);
-  const hoverSet = hoverId ? neighbours.get(hoverId) : undefined;
-
-  // ----- pan / zoom (direct DOM, rAF-batched)
-  const applyTransform = useCallback(() => {
-    if (raf.current) return;
-    raf.current = requestAnimationFrame(() => {
-      raf.current = 0;
-      const { x, y, k } = tf.current;
-      if (canvasRef.current) canvasRef.current.style.transform = `translate(${x}px, ${y}px) scale(${k})`;
-    });
-  }, []);
-
-  const zoomAt = useCallback(
-    (factor: number, cx: number, cy: number) => {
-      const t = tf.current;
-      moved.current = true;
-      const k = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, t.k * factor));
-      const r = k / t.k;
-      t.x = cx - (cx - t.x) * r;
-      t.y = cy - (cy - t.y) * r;
-      t.k = k;
-      applyTransform();
-    },
-    [applyTransform],
-  );
-
-  const zoomCentre = useCallback(
-    (factor: number) => {
-      const v = viewportRef.current;
-      if (v) zoomAt(factor, v.clientWidth / 2, v.clientHeight / 2);
-    },
-    [zoomAt],
-  );
-
-  const fit = useCallback(() => {
-    const v = viewportRef.current;
-    if (!v) return;
-    const { width, height } = layout.bounds; // card extents (x + colWidth, y + nodeHeight), origin 0,0
-    const vw = v.clientWidth;
-    const vh = v.clientHeight;
-    if (!width || !height || !vw || !vh) return;
-    const pad = 32;
-    const k = Math.min(1, Math.max(MIN_ZOOM, Math.min((vw - pad * 2) / width, (vh - pad * 2) / height)));
-    tf.current = { k, x: (vw - width * k) / 2, y: (vh - height * k) / 2 };
-    moved.current = false;
-    applyTransform();
-  }, [layout, applyTransform]);
-  const fitRef = useRef(fit);
-  fitRef.current = fit;
-
-  // Fit once, the first time data is on screen.
-  useEffect(() => {
-    if (!loaded || fitted.current || layout.nodes.length === 0) return;
-    fitted.current = true;
-    fit();
-  }, [loaded, layout, fit]);
-
-  // Until the user pans/zooms, keep the map fitted as the viewport settles/resizes (sidebar toggles, window).
-  useEffect(() => {
-    const v = viewportRef.current;
-    if (!v || typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver(() => {
-      if (fitted.current && !moved.current) fitRef.current();
-    });
-    ro.observe(v);
-    return () => ro.disconnect();
-  }, []);
-
-  useEffect(() => () => cancelAnimationFrame(raf.current), []);
-
-  // Wheel must be non-passive to preventDefault (page/trackpad back-swipe).
-  useEffect(() => {
-    const v = viewportRef.current;
-    if (!v) return;
-    const onWheel = (e: WheelEvent) => {
-      e.preventDefault();
-      if (e.ctrlKey || e.metaKey) {
-        const r = v.getBoundingClientRect();
-        zoomAt(Math.exp(-e.deltaY * 0.01), e.clientX - r.left, e.clientY - r.top);
-      } else {
-        moved.current = true;
-        tf.current.x -= e.deltaX;
-        tf.current.y -= e.deltaY;
-        applyTransform();
-      }
-    };
-    v.addEventListener('wheel', onWheel, { passive: false });
-    return () => v.removeEventListener('wheel', onWheel);
-  }, [zoomAt, applyTransform]);
-
-  const pointers = useRef(new Map<number, { x: number; y: number }>());
-  const pinch = useRef(0);
-  const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
-    // Portal children (link picker) bubble here through the React tree: ignore them, or the
-    // pointer capture below would retarget their click to the viewport.
-    if (!e.currentTarget.contains(e.target as Node)) return;
-    if (
-      (e.target as HTMLElement).closest(
-        '.mindmap-card, .mindmap-inline, .mindmap-toolbar, .mindmap-zoom, .mindmap-picker, .mindmap-overlay',
-      )
-    )
-      return;
-    e.currentTarget.setPointerCapture(e.pointerId);
-    pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    pinch.current = 0;
-    setSelectedId(null);
-  };
-  const onPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
-    const prev = pointers.current.get(e.pointerId);
-    if (!prev) return;
-    pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    if (pointers.current.size >= 2) {
-      const [a, b] = [...pointers.current.values()];
-      const dist = Math.hypot(a.x - b.x, a.y - b.y);
-      if (pinch.current > 0 && dist > 0) {
-        const r = e.currentTarget.getBoundingClientRect();
-        zoomAt(dist / pinch.current, (a.x + b.x) / 2 - r.left, (a.y + b.y) / 2 - r.top);
-      }
-      pinch.current = dist;
-      return;
-    }
-    moved.current = true;
-    tf.current.x += e.clientX - prev.x;
-    tf.current.y += e.clientY - prev.y;
-    applyTransform();
-  };
-  const onPointerEnd = (e: ReactPointerEvent<HTMLDivElement>) => {
-    pointers.current.delete(e.pointerId);
-    pinch.current = 0;
-  };
-
-  // ----- callbacks handed to cards (stable so memo works)
-  const onToggleCollapse = useCallback((id: string) => {
-    setCollapsed((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  }, []);
-  const onOpen = useCallback((path: string) => openFile(path), [openFile]);
-
   // ----- write actions (FR-25.5). Handlers read the latest state through a ref so they stay stable.
-  const L = useRef({
-    issues,
-    tasks,
-    forest,
-    issueFolder,
-    posById,
-    notify,
-    openFile,
-    openContextMenu,
-  });
-  L.current = { issues, tasks, forest, issueFolder, posById, notify, openFile, openContextMenu };
+  const L = useRef({ issues, tasks, issueFolder, notify, openFile, openContextMenu });
+  L.current = { issues, tasks, issueFolder, notify, openFile, openContextMenu };
+
+  const recordOf = useCallback((id: string): { kind: 'issue' | 'task'; record: IssueRecord | TaskRecord } | null => {
+    const i = L.current.issues.find((x) => x.path === id);
+    if (i) return { kind: 'issue', record: i };
+    const t = L.current.tasks.find((x) => x.path === id);
+    return t ? { kind: 'task', record: t } : null;
+  }, []);
+
+  /** Overlay anchor in host-container coords from the canvas node position. */
+  const anchorFor = useCallback((id: string): Overlay => {
+    const p = canvasRef.current?.nodeClientPos(id);
+    const r = hostRef.current?.getBoundingClientRect();
+    if (p && r) return { id, x: p.x - r.left, y: p.y - r.top };
+    return { id, x: (r?.width ?? 0) / 2, y: (r?.height ?? 0) / 2 };
+  }, []);
 
   /** read → transform → write(version). Returns false (after notify) on failure. */
   const mutate = useCallback(async (path: string, title: string, action: string, fn: (c: string) => string) => {
@@ -640,54 +260,55 @@ export default function MindMapView() {
     }
   }, []);
 
-  const findNodeById = useCallback((id: string): MindNode | null => {
-    const walk = (n: MindNode): MindNode | null => {
-      if (n.id === id) return n;
-      for (const c of n.children) {
-        const f = walk(c);
-        if (f) return f;
-      }
-      return null;
-    };
-    return walk(L.current.forest);
+  /** Nearest issue above a task: its own `issue`, else walk the `parent` chain. */
+  const ancestorIssue = useCallback((id: string): string | null => {
+    const byPath = new Map(L.current.tasks.map((t) => [t.path, t]));
+    const seen = new Set<string>();
+    let cur = byPath.get(id);
+    while (cur && !seen.has(cur.path)) {
+      seen.add(cur.path);
+      if (cur.issue) return cur.issue;
+      cur = cur.parent ? byPath.get(cur.parent) : undefined;
+    }
+    return null;
   }, []);
 
-  /** Nearest issue above a task, walking the forest. */
-  const ancestorIssue = useCallback((id: string): string | null => {
-    const walk = (n: MindNode, issue: string | null): string | null | undefined => {
-      if (n.id === id) return issue;
-      const next = n.kind === 'issue' ? n.id : issue;
-      for (const c of n.children) {
-        const f = walk(c, next);
-        if (f !== undefined) return f;
-      }
-      return undefined;
+  /** Note paths of `id` and every task nested under it (via `parent`, or `issue` when unparented). */
+  const subtreePaths = useCallback((id: string): string[] => {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    const walk = (p: string) => {
+      if (seen.has(p)) return;
+      seen.add(p);
+      out.push(p);
+      for (const t of L.current.tasks) if (t.parent === p || (!t.parent && t.issue === p)) walk(t.path);
     };
-    return walk(L.current.forest, null) ?? null;
+    walk(id);
+    return out;
   }, []);
 
   const createNode = useCallback(
-    async (parent: MindNode | null, title: string) => {
+    async (parentId: string | null, title: string) => {
       const { issueFolder: iFolder, issues: allIssues, tasks: allTasks } = L.current;
-      const kind = parent ? 'task' : 'issue';
+      const parentIsIssue = !!parentId && allIssues.some((i) => i.path === parentId);
+      const kind = parentId ? 'task' : 'issue';
       try {
         await useStore.getState().loadTree();
         const tree = useStore.getState().tree;
         const known = new Set([...allIssues.map((i) => i.path), ...allTasks.map((t) => t.path)].map((p) => p.toLowerCase()));
         const dirOf = (p: string) => (p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '');
-        const folder = parent ? dirOf(parent.id) : iFolder.replace(/^\/+|\/+$/g, '');
+        const dir = parentId ? dirOf(parentId) : iFolder.replace(/^\/+|\/+$/g, '');
         const base = slugify(title) || 'untitled';
-        const path = uniqueNotePath(folder, base, (p) => known.has(p.toLowerCase()) || !!findNode(tree, p));
+        const path = uniqueNotePath(dir, base, (p) => known.has(p.toLowerCase()) || !!findNode(tree, p));
         let issueLink: string | undefined;
         let parentLink: string | undefined;
-        if (parent?.kind === 'issue') issueLink = wikilinkFor(parent.id);
-        else if (parent) {
-          parentLink = wikilinkFor(parent.id);
-          const ai = ancestorIssue(parent.id);
+        if (parentId && parentIsIssue) issueLink = wikilinkFor(parentId);
+        else if (parentId) {
+          parentLink = wikilinkFor(parentId);
+          const ai = ancestorIssue(parentId);
           if (ai) issueLink = wikilinkFor(ai);
         }
         await api.write(path, newNoteContent({ kind, title, issueLink, parentLink, today: todayISO() }));
-        if (parent) setCollapsed((prev) => (prev.has(parent.id) ? new Set([...prev].filter((x) => x !== parent.id)) : prev));
         await useStore.getState().loadTree();
         await refresh();
         setSelectedId(path);
@@ -700,44 +321,41 @@ export default function MindMapView() {
   );
 
   const setStatus = useCallback(
-    async (node: MindNode, status: string) => {
-      await mutate(node.id, node.title, 'Set status', (c) => setTaskStatus(c, status, todayISO()));
+    async (id: string, title: string, status: string) => {
+      await mutate(id, title, 'Set status', (c) => setTaskStatus(c, status, todayISO()));
       await refresh();
     },
     [mutate, refresh],
   );
 
   const renameNode = useCallback(
-    async (node: MindNode, title: string) => {
-      await mutate(node.id, node.title, 'Rename', (c) => setFrontmatterTitle(c, title, todayISO()));
+    async (id: string, oldTitle: string, title: string) => {
+      await mutate(id, oldTitle, 'Rename', (c) => setFrontmatterTitle(c, title, todayISO()));
       await refresh();
     },
     [mutate, refresh],
   );
 
   const deleteNode = useCallback(
-    async (node: MindNode) => {
-      // Menu handlers receive a node from the filtered tree; delete must always count
-      // and remove the FULL subtree (hidden done tasks / filtered-out descendants too).
-      const full = findNodeById(node.id) ?? node;
-      const paths = descendantPaths(full);
+    async (id: string, title: string) => {
+      const paths = subtreePaths(id);
       const msg =
         paths.length === 1
-          ? `Delete "${full.title}"? It will be moved to the trash.`
-          : `Delete "${full.title}" and its descendants? ${paths.length} notes will be moved to the trash.`;
+          ? `Delete "${title}"? It will be moved to the trash.`
+          : `Delete "${title}" and its descendants? ${paths.length} notes will be moved to the trash.`;
       if (!window.confirm(msg)) return;
       for (const p of paths) {
         try {
           await api.remove(p);
         } catch (e: unknown) {
-          L.current.notify(`Delete "${full.title}": ${errorMessage(e)}`);
+          L.current.notify(`Delete "${title}": ${errorMessage(e)}`);
           break;
         }
       }
       await useStore.getState().loadTree();
       await refresh();
     },
-    [findNodeById, refresh],
+    [subtreePaths, refresh],
   );
 
   const linkIssues = useCallback(
@@ -768,29 +386,39 @@ export default function MindMapView() {
     [mutate, refresh],
   );
 
-  const startAdd = useCallback((node: MindNode) => {
-    setRenamingId(null);
-    setAddingFor(node.id);
-  }, []);
-  const startRename = useCallback((node: MindNode) => {
-    setAddingFor(null);
-    setRenamingId(node.id);
-  }, []);
+  const startAdd = useCallback(
+    (id: string) => {
+      setRenaming(null);
+      setAddingFor(anchorFor(id));
+    },
+    [anchorFor],
+  );
+  const startRename = useCallback(
+    (id: string) => {
+      setAddingFor(null);
+      setRenaming(anchorFor(id));
+    },
+    [anchorFor],
+  );
 
   const showMenu = useCallback(
-    (node: MindNode, e: ReactMouseEvent) => {
+    (id: string, x: number, y: number) => {
+      const rec = recordOf(id);
+      if (!rec) return;
       const { issues: allIssues, openFile: open, openContextMenu: openMenu } = L.current;
+      const title = rec.record.title;
+      setSelectedId(id);
       const items: ContextMenuItem[] = [
-        { label: 'Open', onClick: () => open(node.id) },
-        { label: 'Rename', onClick: () => startRename(node) },
-        { label: node.kind === 'issue' ? 'Add task' : 'Add subtask', onClick: () => startAdd(node) },
+        { label: 'Open', onClick: () => open(id) },
+        { label: 'Rename', onClick: () => startRename(id) },
+        { label: rec.kind === 'issue' ? 'Add task' : 'Add subtask', onClick: () => startAdd(id) },
         {
           label: 'Set status →',
-          submenu: CANONICAL_STATUSES.map((c) => ({ label: c.label, onClick: () => void setStatus(node, c.id) })),
+          submenu: CANONICAL_STATUSES.map((c) => ({ label: c.label, onClick: () => void setStatus(id, title, c.id) })),
         },
       ];
-      if (node.kind === 'issue') {
-        const src = node.record as IssueRecord;
+      if (rec.kind === 'issue') {
+        const src = rec.record as IssueRecord;
         items.push({ label: 'Link related issue…', onClick: () => setLinkSource(src) });
         const related = allIssues.filter(
           (i) => i.path !== src.path && (src.related.includes(i.path) || i.related.includes(src.path)),
@@ -798,56 +426,22 @@ export default function MindMapView() {
         for (const r of related) items.push({ label: `Unlink → ${r.title}`, onClick: () => void unlinkIssues(src, r) });
       }
       items.push({ separator: true, label: '' });
-      items.push({ label: 'Delete', danger: true, onClick: () => void deleteNode(node) });
-      openMenu({ x: e.clientX, y: e.clientY, items });
+      items.push({ label: 'Delete', danger: true, onClick: () => void deleteNode(id, title) });
+      openMenu({ x, y, items });
     },
-    [startAdd, startRename, setStatus, unlinkIssues, deleteNode],
+    [recordOf, startAdd, startRename, setStatus, unlinkIssues, deleteNode],
   );
 
-  const toggleDone = useCallback(
-    (node: MindNode, done: boolean) => void setStatus(node, done ? 'done' : 'open'),
-    [setStatus],
-  );
-
-  const actions: MindMapActions = useMemo(
-    () => ({ onAddChild: startAdd, onMenu: showMenu, onToggleDone: toggleDone, onRename: startRename }),
-    [startAdd, showMenu, toggleDone, startRename],
-  );
+  const onNodeClick = useCallback((id: string) => {
+    setSelectedId(id);
+    L.current.openFile(id);
+  }, []);
+  const onBackground = useCallback(() => setSelectedId(null), []);
   const onNewIssue = useCallback(() => setNewIssueOpen(true), []);
-
-  const onCanvasKeyDown = useCallback(
-    (e: ReactKeyboardEvent<HTMLDivElement>) => {
-      const el = e.target as HTMLElement;
-      if (el.closest('input, textarea') || !el.classList.contains('mindmap-card')) return;
-      const id = el.dataset.nodeId;
-      const node = id ? findNodeById(id) : null;
-      if (!node || (node.kind !== 'issue' && node.kind !== 'task')) return;
-      if (e.key === 'Enter') {
-        e.preventDefault();
-        L.current.openFile(node.id);
-      } else if (e.key === 'Tab' && !e.shiftKey) {
-        e.preventDefault();
-        startAdd(node);
-      } else if (e.key === 'F2') {
-        e.preventDefault();
-        startRename(node);
-      } else if (e.key === 'Delete') {
-        e.preventDefault();
-        void deleteNode(node);
-      } else if (e.key === ' ') {
-        e.preventDefault();
-        toggleDone(node, statusIdOf(node) !== 'done');
-      }
-    },
-    [findNodeById, startAdd, startRename, deleteNode, toggleDone],
-  );
 
   const commitFolder = () => {
     const f = folderDraft.trim().replace(/^\/+|\/+$/g, '');
-    if (f !== folder) {
-      fitted.current = false;
-      setFolder(f);
-    }
+    if (f !== folder) setFolder(f);
   };
   const setIssueFolder = (v: string) => {
     setIssueFolderPref(v);
@@ -859,6 +453,10 @@ export default function MindMapView() {
   };
 
   const empty = loaded && issues.length === 0;
+  const issueCount = graph.nodes.filter((n) => n.kind === 'issue').length;
+  const taskCount = graph.nodes.length - issueCount;
+  const addingRec = addingFor ? recordOf(addingFor.id) : null;
+  const renamingRec = renaming ? recordOf(renaming.id) : null;
 
   return (
     <div className="mindmap-view" data-testid="mindmap-view">
@@ -887,6 +485,9 @@ export default function MindMapView() {
         <button type="button" className="tool-btn" data-action="refresh" onClick={() => void refresh()} disabled={loading}>
           Refresh
         </button>
+        <span className="mindmap-stats" data-testid="mindmap-stats">
+          {issueCount} issues · {taskCount} tasks · {graph.edges.length} links
+        </span>
         <span className="mindmap-spacer" />
         <div className="mindmap-legend" data-testid="mindmap-legend" aria-label="Status legend">
           {CANONICAL_STATUSES.map((c) => (
@@ -920,90 +521,45 @@ export default function MindMapView() {
         )}
       </div>
 
-      <div
-        className="mindmap-viewport"
-        ref={viewportRef}
-        onPointerDown={onPointerDown}
-        onPointerMove={onPointerMove}
-        onPointerUp={onPointerEnd}
-        onPointerCancel={onPointerEnd}
-      >
-        <div className="mindmap-canvas" ref={canvasRef} onKeyDown={onCanvasKeyDown}>
-          <svg className="mindmap-edges" width={layout.bounds.width} height={layout.bounds.height}>
-            {layout.edges.map((e) => {
-              const mx = (e.x1 + e.x2) / 2;
-              return (
-                <path
-                  key={`${e.from}>${e.to}`}
-                  className="mindmap-edge"
-                  d={`M ${e.x1} ${e.y1} C ${mx} ${e.y1}, ${mx} ${e.y2}, ${e.x2} ${e.y2}`}
-                />
-              );
-            })}
-            {arcs.map((a) => (
-              <path
-                key={a.key}
-                className={`mindmap-related ${hoverId && (a.a === hoverId || a.b === hoverId) ? 'is-active' : ''}`}
-                d={a.d}
-                data-related={a.key}
-              />
-            ))}
-          </svg>
-          {layout.nodes.map((p) => (
-            <NodeCard
-              key={p.id}
-              p={p}
-              collapsed={collapsed.has(p.id)}
-              selected={selectedId === p.id}
-              relatedHover={!!hoverSet && hoverSet.has(p.id)}
-              today={today}
-              onSelect={setSelectedId}
-              onToggleCollapse={onToggleCollapse}
-              onOpen={onOpen}
-              onHover={setHoverId}
-              {...actions}
-            />
-          ))}
-          {addingFor && posById.get(addingFor) && (
-            <InlineInput
-              testId="mindmap-new-input"
-              placeholder={posById.get(addingFor)!.node.kind === 'issue' ? 'New task title…' : 'New subtask title…'}
-              style={{
-                position: 'absolute',
-                left: posById.get(addingFor)!.x,
-                top: posById.get(addingFor)!.y + posById.get(addingFor)!.h + 2,
-                width: posById.get(addingFor)!.w,
-                zIndex: 5,
-              }}
-              onCommit={(t) => {
-                const parent = posById.get(addingFor)!.node;
-                setAddingFor(null);
-                void createNode(parent, t);
-              }}
-              onCancel={() => setAddingFor(null)}
-            />
-          )}
-          {renamingId && posById.get(renamingId) && (
-            <InlineInput
-              testId="mindmap-rename-input"
-              initial={posById.get(renamingId)!.node.title}
-              style={{
-                position: 'absolute',
-                left: posById.get(renamingId)!.x,
-                top: posById.get(renamingId)!.y,
-                width: posById.get(renamingId)!.w,
-                height: posById.get(renamingId)!.h,
-                zIndex: 5,
-              }}
-              onCommit={(t) => {
-                const node = posById.get(renamingId)!.node;
-                setRenamingId(null);
-                if (t !== node.title) void renameNode(node, t);
-              }}
-              onCancel={() => setRenamingId(null)}
-            />
-          )}
-        </div>
+      <div className="mindmap-viewport" ref={hostRef}>
+        <IssueNetworkCanvas
+          ref={canvasRef}
+          graph={graph}
+          selectedId={selectedId}
+          onNodeClick={onNodeClick}
+          onNodeContextMenu={showMenu}
+          onBackgroundClick={onBackground}
+        />
+
+        {addingFor && addingRec && (
+          <InlineInput
+            testId="mindmap-new-input"
+            placeholder={addingRec.kind === 'issue' ? 'New task title…' : 'New subtask title…'}
+            className="mindmap-overlay-input"
+            style={{ position: 'absolute', left: addingFor.x, top: addingFor.y + 14, width: 220, zIndex: 5 }}
+            onCommit={(t) => {
+              const id = addingFor.id;
+              setAddingFor(null);
+              void createNode(id, t);
+            }}
+            onCancel={() => setAddingFor(null)}
+          />
+        )}
+        {renaming && renamingRec && (
+          <InlineInput
+            testId="mindmap-rename-input"
+            initial={renamingRec.record.title}
+            className="mindmap-overlay-input"
+            style={{ position: 'absolute', left: renaming.x, top: renaming.y + 14, width: 220, zIndex: 5 }}
+            onCommit={(t) => {
+              const { id } = renaming;
+              const old = renamingRec.record.title;
+              setRenaming(null);
+              if (t !== old) void renameNode(id, old, t);
+            }}
+            onCancel={() => setRenaming(null)}
+          />
+        )}
 
         {loading && !loaded && <div className="mindmap-overlay">Loading…</div>}
         {loadError && (
@@ -1033,18 +589,6 @@ export default function MindMapView() {
             onClose={() => setLinkSource(null)}
           />
         )}
-
-        <div className="mindmap-zoom">
-          <button type="button" className="tool-btn" data-action="zoom-out" title="Zoom out" onClick={() => zoomCentre(1 / 1.2)}>
-            −
-          </button>
-          <button type="button" className="tool-btn" data-action="zoom-in" title="Zoom in" onClick={() => zoomCentre(1.2)}>
-            +
-          </button>
-          <button type="button" className="tool-btn" data-action="fit" title="Fit to view" onClick={fit}>
-            Fit
-          </button>
-        </div>
       </div>
     </div>
   );

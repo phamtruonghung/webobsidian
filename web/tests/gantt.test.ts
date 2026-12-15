@@ -57,6 +57,8 @@ function task(overrides: Partial<TaskRecord> = {}): TaskRecord {
     parent: null,
     issueRaw: null,
     parentRaw: null,
+    links: [],
+    linksRaw: [],
     ...overrides,
   };
 }

@@ -35,12 +35,12 @@ vi.mock('../services/settings.js', () => ({
 vi.mock('../services/git.js', () => ({ scheduleAutoCommitOnSave: vi.fn() }));
 
 const FILES: Record<string, string> = {
-  'Issues/power.md': '---\ntype: issue\ntitle: Power\nrelated: ["[[Issues/network|net]]", "[[Issues/power]]", "[[Wiki/tasks/t1]]", "[[ghost]]"]\n---\n',
+  'Issues/power.md': '---\ntype: issue\ntitle: Power\nrelated: ["[[Issues/network|net]]", "[[Issues/power]]", "[[Wiki/tasks/t1]]", "[[ghost]]"]\n---\nSee [[network]] and [[Issues/network]] and [[power]] and [[nobody]] and [[t1]].',
   'Issues/network.md': '---\ntype: issue\ntitle: Network\nrelated: "[[power]]"\n---\n',
   'Other/misc.md': '---\ntype: issue\n---\n',
   'Issues/templates/issue.md': '---\ntype: issue\n---\n',
   'Wiki/tasks/t1.md': '---\ntype: task\nissue: "[[Issues/power|P]]"\n---\n',
-  'Wiki/tasks/t2.md': '---\ntype: task\nissue: "[[Issues/power]]"\nparent: "[[t1]]"\n---\n',
+  'Wiki/tasks/t2.md': '---\ntype: task\nissue: "[[Issues/power]]"\nparent: "[[t1]]"\n---\nDepends on [[t1]] [[t1]] [[t2]] [[ghost]] [[power]].',
   'Wiki/tasks/t3.md': '---\ntype: task\nissue: "[[missing]]"\n---\n',
   'Wiki/tasks/t4.md': '---\ntype: task\n---\n',
 };
@@ -94,7 +94,7 @@ afterAll(async () => {
 });
 
 const auth = () => ({ Cookie: `${COOKIE_NAME}=${ownerToken}` });
-type Rec = { path: string; related?: string[]; issue?: string | null; parent?: string | null; issueRaw?: string | null };
+type Rec = { path: string; links?: string[]; linksRaw?: string[]; related?: string[]; issue?: string | null; parent?: string | null; issueRaw?: string | null };
 
 describe('GET /api/issues', () => {
   it('401s without a session cookie', async () => {
@@ -109,6 +109,21 @@ describe('GET /api/issues', () => {
     expect(power.relatedRaw).toHaveLength(4);
     const net = body.issues.find((i: Rec) => i.path === 'Issues/network.md');
     expect(net.related).toEqual(['Issues/power.md']);
+  });
+
+  it('issues: body links resolved, deduped, self and dangling dropped', async () => {
+    const body = await (await fetch(`${base}/api/issues`, { headers: auth() })).json();
+    const power = body.issues.find((i: Rec) => i.path === 'Issues/power.md');
+    expect(power.links).toEqual(['Issues/network.md', 'Wiki/tasks/t1.md']);
+    expect(power.linksRaw).toEqual(expect.arrayContaining(['network', 'nobody', 'power']));
+  });
+
+  it('tasks: body links resolved, deduped, self and dangling dropped', async () => {
+    const body = await (await fetch(`${base}/api/issues`, { headers: auth() })).json();
+    const t2 = body.tasks.find((x: Rec) => x.path === 'Wiki/tasks/t2.md');
+    expect(t2.links).toEqual(['Wiki/tasks/t1.md', 'Issues/power.md']);
+    expect(t2.linksRaw).toEqual(expect.arrayContaining(['t1', 'ghost']));
+    expect(body.tasks.find((x: Rec) => x.path === 'Wiki/tasks/t4.md').links).toEqual([]);
   });
 
   it('returns ALL tasks with issue/parent resolved (null when broken)', async () => {
