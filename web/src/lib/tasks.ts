@@ -212,38 +212,53 @@ const BARE_WORD_RE = /^[A-Za-z][A-Za-z0-9_-]*$/;
  *  documented exception: gray-matter parses it back as a Date, which the read
  *  path (scalarToField, both twins) reformats to the identical YYYY-MM-DD
  *  string, so it round-trips even though it doesn't match the bare-word rule. */
-function serializeValue(v: string): string {
+export function serializeValue(v: string): string {
   if (DUE_RE.test(v)) return v;
   return BARE_WORD_RE.test(v) && !YAML_KEYWORD_RE.test(v) ? v : JSON.stringify(v);
 }
 
-/** Index range [start, end) of a top-level `key:` line plus its indented continuation lines. */
-function findKeyBlock(lines: string[], key: string): { start: number; end: number } | null {
+/** Index range [start, end) of a top-level `key:` line plus its continuation lines
+ *  (indented lines, and — when the key's own value is empty — unindented YAML block
+ *  list items `- ...`, which are valid YAML and emitted by several editors). */
+export function findKeyBlock(lines: string[], key: string): { start: number; end: number } | null {
   const re = new RegExp(`^${key}:`);
   const start = lines.findIndex((l) => re.test(l));
   if (start === -1) return null;
+  const emptyValue = lines[start].slice(key.length + 1).trim() === '';
   let end = start + 1;
-  while (end < lines.length && /^[ \t]/.test(lines[end])) end++;
+  while (
+    end < lines.length &&
+    (/^[ \t]/.test(lines[end]) || (emptyValue && /^[ \t]*-([ \t]|$)/.test(lines[end])))
+  )
+    end++;
   return { start, end };
 }
 
-/** Replace (or insert) a top-level `key: value` line in a frontmatter body (array of lines, no delimiters). */
-function upsertTopLevelKey(frontLines: string[], key: string, value: string, afterKey?: string): string[] {
-  const newLine = `${key}: ${serializeValue(value)}`;
+/**
+ * Replace (or insert) the whole block of a top-level key with `newLines` (an
+ * empty array removes the key). Inserted after `afterKey`'s block, else at the end.
+ */
+export function upsertKeyLines(frontLines: string[], key: string, newLines: string[], afterKey?: string): string[] {
   const block = findKeyBlock(frontLines, key);
   if (block) {
-    return [...frontLines.slice(0, block.start), newLine, ...frontLines.slice(block.end)];
+    return [...frontLines.slice(0, block.start), ...newLines, ...frontLines.slice(block.end)];
   }
+  if (newLines.length === 0) return frontLines;
   if (afterKey) {
     const afterBlock = findKeyBlock(frontLines, afterKey);
     if (afterBlock) {
       // After the WHOLE afterKey block (incl. its indented continuation lines) —
       // splitting a block with a bare line in the middle produces invalid YAML.
       const insertAt = afterBlock.end;
-      return [...frontLines.slice(0, insertAt), newLine, ...frontLines.slice(insertAt)];
+      return [...frontLines.slice(0, insertAt), ...newLines, ...frontLines.slice(insertAt)];
     }
   }
-  return [...frontLines, newLine];
+  return [...frontLines, ...newLines];
+}
+
+/** Replace (or insert) a top-level `key: value` line in a frontmatter body (array of lines, no delimiters). */
+export function upsertTopLevelKey(frontLines: string[], key: string, value: string, afterKey?: string): string[] {
+  return upsertKeyLines(frontLines, key, [`${key}: ${serializeValue(value)}`], afterKey);
 }
 
 // A frontmatter delimiter line may carry trailing whitespace (some editors
@@ -251,15 +266,19 @@ function upsertTopLevelKey(frontLines: string[], key: string, value: string, aft
 const OPEN_DELIM_RE = /^---[ \t]*$/;
 const CLOSE_DELIM_RE = /^(---|\.\.\.)[ \t]*$/;
 
+function keyLines(k: { key: string; value?: string; lines?: string[] }): string[] {
+  return k.lines ?? (k.value === undefined ? [] : [`${k.key}: ${serializeValue(k.value)}`]);
+}
+
 /**
  * Frontmatter surgery shared by every write-back the Tasks view does: set each
  * key (replacing its line, or inserting it after `afterKey`, else at the end of
  * the block), bump `updated`, and leave every other byte of the note alone —
  * line endings, BOM, key order and body included.
  */
-function writeFrontmatterKeys(
+export function writeFrontmatterKeys(
   content: string,
-  keys: { key: string; value: string; afterKey?: string }[],
+  keys: { key: string; value?: string; lines?: string[]; afterKey?: string }[],
   today: string,
 ): string {
   const bom = content.startsWith('\uFEFF') ? '\uFEFF' : '';
@@ -270,7 +289,7 @@ function writeFrontmatterKeys(
   const hasOpenDelim = OPEN_DELIM_RE.test(lines[0]);
   const closeIdx = hasOpenDelim ? lines.findIndex((l, i) => i > 0 && CLOSE_DELIM_RE.test(l)) : -1;
   if (!hasOpenDelim || closeIdx === -1) {
-    const pairs = [...keys.map((k) => `${k.key}: ${serializeValue(k.value)}`), `updated: ${serializeValue(today)}`];
+    const pairs = [...keys.flatMap((k) => keyLines(k)), `updated: ${serializeValue(today)}`];
     return `${bom}---${eol}${pairs.join(eol)}${eol}---${eol}${body}`;
   }
 
@@ -279,7 +298,7 @@ function writeFrontmatterKeys(
   let frontLines = lines.slice(1, closeIdx);
   const rest = lines.slice(closeIdx + 1);
 
-  for (const k of keys) frontLines = upsertTopLevelKey(frontLines, k.key, k.value, k.afterKey);
+  for (const k of keys) frontLines = upsertKeyLines(frontLines, k.key, keyLines(k), k.afterKey);
   frontLines = upsertTopLevelKey(frontLines, 'updated', today);
 
   return bom + [openLine, ...frontLines, closeLine, ...rest].join(eol);

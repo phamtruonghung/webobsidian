@@ -21,10 +21,11 @@ const TREE_SORTS: TreeSort[] = ['name-asc', 'name-desc', 'mtime-desc', 'mtime-as
 export const GRAPH_PATH = 'graph://view';
 /** Sentinel tab path for the Tasks board (FR-15) — a virtual view, not a file. */
 export const TASKS_PATH = 'tasks://view';
+export const MINDMAP_PATH = 'mindmap://view';
 
 /** True for a sentinel "virtual view, not a file" tab path (Graph, Tasks board). */
 export function isViewPath(path: string | null): boolean {
-  return path === GRAPH_PATH || path === TASKS_PATH;
+  return path === GRAPH_PATH || path === TASKS_PATH || path === MINDMAP_PATH;
 }
 
 export interface Tab {
@@ -200,6 +201,7 @@ interface AppState {
   resetGraphSettings: () => void;
   /** Open (or focus) the Tasks board tab (FR-15). */
   openTasks: () => Promise<void>;
+  openMindMap: () => Promise<void>;
   /** Deliberately NOT in PERSIST_KEYS: the URL owns this on load, so a
    *  restored workspace can never override `/tasks?mode=timeline`. */
   tasksMode: TasksMode;
@@ -531,6 +533,21 @@ export const useStore = create<AppState>()(
         }));
       },
 
+      openMindMap: async () => {
+        const request = ++openRequest;
+        if (get().dirty) await get().save();
+        if (request !== openRequest) return;
+        set((s) => ({
+          tabs: s.tabs.some((t) => t.path === MINDMAP_PATH)
+            ? s.tabs
+            : [...s.tabs, { path: MINDMAP_PATH, title: 'Issue map' }],
+          activePath: MINDMAP_PATH,
+          content: '',
+          dirty: false,
+          ...pushHistory(s, MINDMAP_PATH),
+        }));
+      },
+
       contextMenu: null,
       openContextMenu: (m) => set({ contextMenu: m }),
       closeContextMenu: () => set({ contextMenu: null }),
@@ -580,6 +597,7 @@ export const useStore = create<AppState>()(
       openFile: async (path, { preview = true } = {}) => {
         if (path === GRAPH_PATH) return get().openGraph();
         if (path === TASKS_PATH) return get().openTasks();
+        if (path === MINDMAP_PATH) return get().openMindMap();
         const request = ++openRequest;
         if (get().dirty) await get().save();
         if (request !== openRequest) return;

@@ -9,6 +9,7 @@ import { applyEdit } from '../services/noteedit.js';
 import { contentVersion } from '../services/noteversion.js';
 import { grepNote } from '../services/notegrep.js';
 import { listTasks } from './tasks.js';
+import { listIssues } from './issues.js';
 
 /**
  * Agent API (PRD FR-6) — REST surface for AI agents, authenticated by API key.
@@ -276,6 +277,15 @@ agentRouter.get(
   requireApiKey('read'),
   asyncHandler(async (req, res) => {
     res.json(await listTasks(req.query as Record<string, unknown>));
+  }),
+);
+
+// Issue mind map (PRD FR-25) — same payload as GET /api/issues (web), read scope.
+agentRouter.get(
+  '/issues',
+  requireApiKey('read'),
+  asyncHandler(async (req, res) => {
+    res.json(await listIssues(req.query as Record<string, unknown>));
   }),
 );
 

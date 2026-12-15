@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { afterEach, beforeEach, mock, test } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import { ApiError, api, type TreeNode } from '../src/lib/api';
-import { GRAPH_PATH, TASKS_PATH, isViewPath, useStore } from '../src/lib/store';
+import { GRAPH_PATH, TASKS_PATH, MINDMAP_PATH, isViewPath, useStore } from '../src/lib/store';
 
 // Workspace persistence uses browser timers; run them deterministically in Node.
 Object.defineProperty(globalThis, 'window', {
@@ -108,9 +108,28 @@ test('openTasks() opens one "Tasks" tab at TASKS_PATH, and openFile(TASKS_PATH) 
   assert.equal(state().activePath, TASKS_PATH);
 });
 
+test('openMindMap() opens one "Issue map" tab, supports back/forward, and openFile(MINDMAP_PATH) routes to it', async () => {
+  await state().openFile('Note.md');
+  await state().openMindMap();
+  assert.deepEqual(paths(), ['Note.md', MINDMAP_PATH]);
+  assert.equal(state().tabs[1].title, 'Issue map');
+  assert.equal(state().activePath, MINDMAP_PATH);
+
+  await state().openFile('Note.md');
+  await state().openFile(MINDMAP_PATH);
+  assert.deepEqual(paths(), ['Note.md', MINDMAP_PATH]);
+  assert.equal(state().activePath, MINDMAP_PATH);
+
+  await state().goBack();
+  assert.equal(state().activePath, 'Note.md');
+  await state().goForward();
+  assert.equal(state().activePath, MINDMAP_PATH);
+});
+
 test('isViewPath is true only for the Graph/Tasks sentinel tab paths', () => {
   assert.equal(isViewPath(GRAPH_PATH), true);
   assert.equal(isViewPath(TASKS_PATH), true);
+  assert.equal(isViewPath(MINDMAP_PATH), true);
   assert.equal(isViewPath('Wiki/Note.md'), false);
   assert.equal(isViewPath(null), false);
 });

@@ -1,7 +1,14 @@
 # PRD — WebObsidian
 
 > Product Requirements Document
-> Phiên bản: 1.25 · Cập nhật: 2026-12-15 · Trạng thái: Draft
+> Phiên bản: 1.26 · Cập nhật: 2026-12-15 · Trạng thái: Draft
+> Changelog 1.26 (FR-25 — Issue mind map, theo yêu cầu người dùng): view mới **Issue map** (`mindmap://view`,
+> route `/mindmap`) vẽ các **vấn đề** (note `type: issue`) thành mind map: mỗi vấn đề là một nhánh, dưới đó là
+> cây **việc cần làm** (note `type: task` có `issue: "[[…]]"`) và **việc con** (`parent: "[[…]]"`, lồng nhiều
+> cấp); **liên hệ giữa các vấn đề** khai báo bằng `related:` (danh sách wikilink, vô hướng) và vẽ thành cung
+> nối các vấn đề. Tạo vấn đề/việc/việc con, đổi trạng thái, nối/gỡ liên hệ, đổi tiêu đề và xoá (vào thùng
+> rác) ngay trên mind map. Dữ liệu vẫn là markdown — không DB mới; FR-15 mở rộng `TaskRecord` thêm
+> `issue`/`parent`. Endpoint mới `GET /api/issues` + mirror `GET /api/v1/issues`.
 > Changelog 1.25 (FR-24 — hiệu năng Graph view: simulation trong Web Worker, edge bằng Mesh buffer, label
 > declutter theo lưới, giữ vị trí khi lọc): trên graph 406 node / 4.386 cạnh, mở `/graph` chiếm main
 > thread 3,0–4,2 s (47–69 long task, task dài nhất 137–200 ms) và zoom trung bình 26 ms/khung. Chuyển
@@ -1066,6 +1073,99 @@ trung bình 26 ms với 11 khung > 50 ms.
   > 100 ms sau giây đầu tiên. `npm run typecheck` và `npm test` sạch; layout và cái được hiển thị/lọc
   không đổi so với trước.
 
+### FR-25 · Issue mind map — vấn đề, việc cần làm, việc con và liên hệ giữa các vấn đề
+Mục tiêu: nhìn **mối liên hệ giữa các vấn đề** và **cây việc cần làm** của từng vấn đề trên một mind map, và
+thao tác (tạo/sửa/xoá) ngay tại đó. Giống FR-15: markdown là nguồn sự thật, mind map chỉ là **view + editor**
+trên frontmatter — không DB, không sync, không dependency runtime mới.
+
+- **FR-25.1 · Data model (frontmatter)**:
+  - **Vấn đề** = note có `type: issue` (trim, không phân biệt hoa/thường; loại trừ thư mục `templates`
+    đúng quy tắc FR-15). Field dùng: `title`, `status` (cùng bảng canonical/alias của FR-15), `related`
+    (danh sách wikilink tới vấn đề khác, vd `related: ["[[Issues/Mất điện]]"]`; chấp nhận cả scalar một
+    link), `created`, `updated`, `tags`.
+  - **Việc cần làm** = note `type: task` (đúng FR-15) có `issue: "[[<vấn đề>]]"`. **Việc con** = task có
+    `parent: "[[<task cha>]]"` (lồng không giới hạn cấp); việc con được tạo từ mind map mang **cả**
+    `parent` lẫn `issue` (của tổ tiên) để vẫn lọc được theo vấn đề trên board.
+  - **Quy tắc dựng cây**: task có `parent` resolve được tới một task → con của task đó (ưu tiên hơn
+    `issue`); không thì có `issue` resolve được tới một vấn đề → con trực tiếp của vấn đề; còn lại (link
+    không resolve được) → nhóm ảo **"Unlinked"** khi task đó *có* khai báo `issue`/`parent`. Task không
+    khai báo cả hai **không** hiện (mind map lấy vấn đề làm trung tâm; board vẫn có chúng). **Chu trình**
+    `parent` (A→B→A) bị cắt ở cạnh khép vòng, node đó gắn cờ ⚠ + tooltip "parent cycle" — không bao giờ
+    lặp vô hạn. Task có `issue` khác vấn đề của cha → theo cha (cây là nguồn sự thật hiển thị).
+  - **Liên hệ** `related` là **vô hướng**: A liệt kê B *hoặc* B liệt kê A đều là một cạnh A–B (khử trùng).
+    Link không resolve được hoặc trỏ tới note không phải vấn đề → bỏ qua khi vẽ, **không** tự xoá khỏi
+    file.
+  - Wikilink do app ghi luôn dạng **đường dẫn không đuôi** (`[[Issues/foo]]`) để không mơ hồ khi trùng
+    basename; khi đọc, mọi dạng Obsidian (`[[foo]]`, `[[foo|alias]]`, `[[foo#h]]`) đều resolve bằng
+    `resolveLink()` sẵn có (`server/src/services/links.ts`).
+- **FR-25.2 · Server**: `TaskRecord` (FR-15, cả twin web) thêm `issue: string | null` và `parent: string |
+  null` — **đường dẫn vault đã resolve** (`.md`), `null` khi thiếu/không resolve được — và `issueRaw`/
+  `parentRaw` (chuỗi link thô, null khi thiếu) để phân biệt "không khai báo" với "link gãy". Module thuần
+  mới `server/src/services/issues.ts`: `issueRecordFrom(rel, note)` → `IssueRecord { path, title, status,
+  statusRaw, related: string[] /* path đã resolve, khử trùng, bỏ chính nó */, relatedRaw: string[], tags,
+  created, updated }`, giữ trong map `issues` của QMD index song song map `tasks` (cùng vòng đời: upsert/
+  remove/rename/`refreshTasks()`; không persist). Link được giữ **thô** trong index và **resolve lúc trả
+  request** (link graph thay đổi khi note khác được tạo/đổi tên). Route `GET /api/issues?folder=` (cookie
+  session) và mirror `GET /api/v1/issues` (scope `read`) trả `{ issues: IssueRecord[], tasks: TaskRecord[] }`
+  — `tasks` là **mọi** task (không lọc) để client dựng cây; `folder` lọc vấn đề theo thư mục.
+  `GET /api/tasks` cũng trả kèm `issue`/`parent` (thêm field, không đổi field cũ).
+- **FR-25.3 · Điều hướng**: cùng khuôn `graph://view`/`tasks://view` — `MINDMAP_PATH = 'mindmap://view'`,
+  `openMindMap()` (tab "Issue map"), route `/mindmap`, icon ribbon riêng, command palette "Open issue mind
+  map"; `isViewPath()`, tab restore, history, `urlsync.ts` xử lý như hai view kia.
+- **FR-25.4 · Bố cục & hiển thị** (logic thuần `web/src/lib/mindmap.ts`, test không cần DOM):
+  - Cây **trái → phải**: node gốc ảo "Issues" ở giữa trái, mỗi vấn đề một nhánh, dưới đó cây task. Layout
+    "tidy tree" tự viết (mỗi lá một hàng, cha căn giữa các con; cột theo độ sâu) — **không** force layout,
+    để vị trí ổn định giữa các lần refresh. Node thu gọn/mở rộng được (▸/▾, nhớ trong state component);
+    vấn đề mặc định mở, task có con mặc định mở.
+  - Node = thẻ HTML (title, chấm màu trạng thái đúng hệ màu board, đếm `done/total` việc con cho vấn đề và
+    task có con, badge priority, due đỏ khi quá hạn theo `isOverdue`); cạnh cây = đường cong SVG; **cạnh
+    `related`** = cung SVG nét đứt màu nhấn nối hai thẻ vấn đề (cong ra ngoài cột vấn đề để không đè cây).
+    Hover một vấn đề làm nổi các vấn đề liên quan.
+  - Canvas pan (kéo nền / cuộn) + zoom (Ctrl/⌘+wheel, pinch, nút −/+/Fit), mặc định Fit khi mount lần
+    đầu và Fit lại khi pane đổi kích thước cho tới khi người dùng tự pan/zoom (lần đầu mount pane có thể
+    chưa có kích thước cuối nên Fit một lần để lệch). Nút −/+/Fit đặt **góc trên phải** canvas (góc dưới
+    bị status bar "vault sync" che). Đổi `title` chỉ sửa frontmatter `title:`, heading `# …` trong thân
+    note giữ nguyên (không đổi tên file, không viết lại nội dung). Thanh công cụ: phạm vi thư mục, ô lọc theo title (giữ tổ tiên của node khớp), toggle **Hide done**
+    (mặc định **tắt** — mind map cần thấy tiến độ), nút Refresh + auto-refresh debounce khi `wo-fs` báo
+    `.md` đổi (đúng FR-15). Empty state giải thích quy ước `type: issue`/`issue:`/`parent:`/`related:` và
+    có nút "New issue".
+- **FR-25.5 · Thao tác ngay trên mind map** (mọi ghi đi qua `PUT /api/files/content` với `baseVersion`
+  (CAS, FR-15) hoặc API file sẵn có; optimistic khi hợp lý, thất bại → `notify('<hành động> "<title>":
+  <message>')` và refresh):
+  - **Tạo**: nút "New issue" (toolbar) và nút `+` trên node vấn đề ("Add task") / node task ("Add
+    subtask") → ô nhập title inline (Enter tạo, Esc huỷ). Note mới: vấn đề vào **thư mục vấn đề** (chọn
+    trên toolbar, mặc định thư mục chứa nhiều vấn đề nhất, không có thì `Issues`; nhớ ở `localStorage`),
+    task/việc con vào **cùng thư mục với note cha**. Tên file `<slug(title)>.md` (`slugify` của FR-17,
+    trùng thì `-2`, `-3`… bằng `uniqueNotePath`), frontmatter: `type`, `title`, `status: open`,
+    `issue`/`parent`, `created: <hôm nay>`, `updated: <hôm nay>`; thân rỗng `# <title>`. Tạo xong
+    **không** mở note (ở lại mind map), node mới được chọn.
+  - **Đổi trạng thái**: checkbox trên node bật `done` ↔ `open`; menu node (`⋯`/chuột phải) "Set status →"
+    4 trạng thái chuẩn. Dùng `setTaskStatus` (FR-15) cho cả vấn đề lẫn task.
+  - **Nối/gỡ liên hệ**: menu vấn đề "Link related issue…" → danh sách chọn các vấn đề khác (lọc theo
+    title); ghi thêm link vào `related` của **vấn đề nguồn**. "Unlink → <vấn đề>" gỡ link khỏi `related`
+    của **cả hai** phía nếu có. Ghi list bằng hàm thuần `setFrontmatterList(content, key, values, today)`
+    (cùng "phẫu thuật" frontmatter với `setTaskStatus`: chỉ thay block `related:` + `updated:`, giữ BOM/
+    CRLF/thứ tự key/thân; list rỗng → xoá hẳn key); giá trị ghi dạng block list `- "[[…]]"`.
+  - **Đổi tên**: double-click title / menu "Rename" → sửa inline; chỉ đổi dòng **`title:`** (+`updated`),
+    **không đổi tên file** — rename file không cập nhật wikilink trong app này nên đổi tên file sẽ làm gãy
+    `issue`/`parent`/`related` trỏ tới nó.
+  - **Xoá**: menu "Delete" → `confirm()` nêu số note sẽ xoá (node + **mọi hậu duệ** trong cây); xoá bằng
+    `DELETE /api/files` (vào thùng rác, khôi phục được, FR-1). Xoá một vấn đề **không** sửa `related` của
+    vấn đề khác (link gãy chỉ bị bỏ qua khi vẽ).
+  - **Mở note**: click title → mở note bằng hành vi mở file hiện có.
+  - Bàn phím: node chọn được bằng click; Enter mở, `Tab` thêm con, `F2` đổi tên, `Delete` xoá, Space
+    đổi done.
+- **FR-25.6 · Kiểm thử**: unit test thuần server (`issueRecordFrom`, `related` scalar/list/khử trùng/bỏ
+  self, `issue`/`parent` trong `taskRecordFrom`) + test route (`/api/issues` 401 không session, resolve
+  link, `folder`; `/api/v1/issues` 401/403/200). Web (`web/tests/mindmap.test.ts`): dựng cây (issue →
+  task → subtask, `parent` ưu tiên `issue`, Unlinked, chu trình, cạnh `related` vô hướng khử trùng),
+  layout (không chồng node, cha căn giữa con, thu gọn ẩn hậu duệ), lọc giữ tổ tiên, `setFrontmatterList`
+  (thêm/thay/xoá key, giữ CRLF/BOM/thân), sinh nội dung note mới. Kiểm chứng DOM bằng Chromium headless:
+  tạo vấn đề → task → việc con, nối liên hệ, đổi trạng thái, đổi tên, xoá — đối chiếu nội dung file trên
+  đĩa sau mỗi bước; reload `/mindmap` giữ view. `deploy/smoke.sh` thêm `GET /api/issues` không session → 401.
+- **Non-goals (v1)**: không kéo-thả để đổi cha/đổi vấn đề, không dependency/blocked-by giữa task (chỉ
+  cha–con), không lưu vị trí node tự do, không export ảnh, không realtime multi-user, không đổi tên file.
+
 ## 4. Yêu cầu phi chức năng (NFR)
 - **Bảo mật**: password hash scrypt, JWT secret tự sinh, API key hash khi lưu, path traversal guard
   (chặn `..`, segment `.git`, symlink thoát vault — trừ khi realpath đích nằm trong `vault.allowedRoots`),
@@ -1112,6 +1212,7 @@ DELETE /api/files/trash/item # xoá vĩnh viễn 1 item trong trash
 DELETE /api/files/trash      # empty trash (xoá hẳn toàn bộ)
 GET    /api/search?q=...
 GET    /api/tasks?folder=&status=&priority=&owner=&q=   # board tasks (ghi chú type: task), { tasks }
+GET    /api/issues?folder=                              # issue mind map (FR-25), { issues, tasks }
 GET    /api/backlinks?path=...
 GET    /api/git/status | POST /api/git/{pull,commit,push,sync}
 GET/PUT /api/settings
@@ -1145,6 +1246,7 @@ GET    /api/v1/search?q=...&limit=
 GET    /api/v1/backlinks?path=
 GET    /api/v1/tags
 GET    /api/v1/tasks?folder=&status=&priority=&owner=&q=   # board tasks, scope `read`, { tasks }
+GET    /api/v1/issues?folder=                              # issue mind map (FR-25), scope `read`
 ```
 
 ---

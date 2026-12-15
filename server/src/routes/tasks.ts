@@ -2,7 +2,8 @@ import { Router } from 'express';
 import { asyncHandler } from '../middleware/error.js';
 import { requireAuth } from '../middleware/auth.js';
 import { qmd } from '../services/search.js';
-import { filterTasks, type TaskFilter, type TaskRecord } from '../services/tasks.js';
+import { resolveLink } from '../services/links.js';
+import { filterTasks, resolveTaskLinks, type TaskFilter, type TaskRecord } from '../services/tasks.js';
 
 /**
  * Tasks (PRD FR-15) — Kanban board over `type: task` notes. Backed by the QMD
@@ -27,7 +28,7 @@ export function filterFromQuery(query: Record<string, unknown>): TaskFilter {
  *  that loads the index and applies the filter, so both routes stay identical. */
 export async function listTasks(query: Record<string, unknown>): Promise<{ tasks: TaskRecord[] }> {
   const tasks = await qmd.allTasks();
-  return { tasks: filterTasks(tasks, filterFromQuery(query)) };
+  return { tasks: resolveTaskLinks(filterTasks(tasks, filterFromQuery(query)), resolveLink) };
 }
 
 tasksRouter.get(

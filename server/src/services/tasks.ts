@@ -17,6 +17,10 @@ export interface TaskRecord {
   created: string | null;
   updated: string | null;
   tags: string[]; // parseNote(...).tags
+  issue: string | null; // FR-25: resolved vault path of the `issue:` link (request time); null when absent/broken
+  parent: string | null; // FR-25: resolved vault path of the `parent:` link; null when absent/broken
+  issueRaw: string | null; // raw `issue:` link string, null when the key is absent/empty
+  parentRaw: string | null; // raw `parent:` link string, null when the key is absent/empty
 }
 
 /** Canonical statuses / columns, in board order. */
@@ -66,7 +70,7 @@ export function normaliseStatus(raw: unknown): { status: string; statusRaw: stri
  *  YAML date as a JS Date, formatted here as YYYY-MM-DD using UTC getters (the
  *  date carries no time zone in the source). Any other scalar -> String(v);
  *  empty string / null / undefined -> null. */
-function scalarToField(v: unknown): string | null {
+export function scalarToField(v: unknown): string | null {
   if (v === null || v === undefined) return null;
   if (v instanceof Date) {
     const y = v.getUTCFullYear();
@@ -105,7 +109,57 @@ export function taskRecordFrom(rel: string, note: ParsedNote): TaskRecord | null
     created: scalarToField(note.frontmatter?.created),
     updated: scalarToField(note.frontmatter?.updated),
     tags: note.tags,
+    // Links stay RAW in the index; resolveTaskLinks() fills issue/parent per request.
+    issue: null,
+    parent: null,
+    issueRaw: rawLink(note.frontmatter?.issue),
+    parentRaw: rawLink(note.frontmatter?.parent),
   };
+}
+
+/** Flatten a frontmatter link value to a raw string. gray-matter parses an
+ *  unquoted `[[x]]` as a nested array `[['x']]`; that shape is rebuilt as
+ *  `[[x]]`. A list of strings takes its first non-empty entry. */
+export function rawLink(v: unknown): string | null {
+  if (Array.isArray(v)) {
+    if (v.length === 1 && Array.isArray(v[0]) && v[0].length === 1 && typeof v[0][0] === 'string') {
+      const inner = v[0][0].trim();
+      return inner ? `[[${inner}]]` : null;
+    }
+    for (const x of v) {
+      const r = rawLink(x);
+      if (r) return r;
+    }
+    return null;
+  }
+  const s = scalarToField(v);
+  return s !== null && s.trim() !== '' ? s : null;
+}
+
+/** Extract the link target from `[[Issues/foo|alias]]`, `[[foo#h]]` or a bare
+ *  `foo` -> `Issues/foo` / `foo`. Null when nothing is left. */
+export function linkTarget(raw: string | null | undefined): string | null {
+  if (typeof raw !== 'string') return null;
+  let t = raw.trim();
+  const m = t.match(/^\[\[([\s\S]*?)\]\]$/);
+  if (m) t = m[1];
+  t = t.split('|')[0].split('#')[0].trim();
+  return t || null;
+}
+
+/** Resolve a raw link to a vault path with the given resolver (e.g. links.resolveLink). */
+export function resolveRawLink(raw: string | null, resolve: (target: string) => string | undefined): string | null {
+  const target = linkTarget(raw);
+  return target ? (resolve(target) ?? null) : null;
+}
+
+/** Copy of the records with issue/parent resolved at request time. */
+export function resolveTaskLinks(tasks: TaskRecord[], resolve: (target: string) => string | undefined): TaskRecord[] {
+  return tasks.map((t) => ({
+    ...t,
+    issue: resolveRawLink(t.issueRaw, resolve),
+    parent: resolveRawLink(t.parentRaw, resolve),
+  }));
 }
 
 export interface TaskFilter {

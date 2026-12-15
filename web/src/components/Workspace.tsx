@@ -1,4 +1,4 @@
-import { useStore, GRAPH_PATH, TASKS_PATH, isViewPath, type ContextMenuItem } from '../lib/store';
+import { useStore, GRAPH_PATH, TASKS_PATH, MINDMAP_PATH, isViewPath, type ContextMenuItem } from '../lib/store';
 import { api } from '../lib/api';
 import Editor from './Editor';
 import Preview from './Preview';
@@ -6,6 +6,7 @@ import GraphView from './GraphView';
 import CanvasView from './CanvasView';
 import FolderView from './FolderView';
 import TasksView from './TasksView';
+import MindMapView from './MindMapView';
 import { isFolderPath } from '../lib/tree';
 import Icon from './Icon';
 import StatusBar from './StatusBar';
@@ -174,7 +175,7 @@ export default function Workspace() {
         { label: '', separator: true },
         ...tabItems,
       ];
-    } else if (path === TASKS_PATH) {
+    } else if (path === TASKS_PATH || path === MINDMAP_PATH) {
       // Virtual view, not a file — no rename/move/copy/delete/share.
       items = [...tabItems];
     } else {
@@ -345,6 +346,9 @@ export default function Workspace() {
               {t.path === TASKS_PATH && (
                 <Icon name="check-square" size={13} style={{ marginRight: 4, flexShrink: 0 }} />
               )}
+              {t.path === MINDMAP_PATH && (
+                <Icon name="mind-map" size={13} style={{ marginRight: 4, flexShrink: 0 }} />
+              )}
               <span className="title">{t.title.replace(/\.(md|markdown)$/, '')}</span>
               {dirty && activePath === t.path ? (
                 <span className="dot">●</span>
@@ -393,6 +397,8 @@ export default function Workspace() {
               ? 'Graph view'
               : activePath === TASKS_PATH
               ? 'Tasks'
+              : activePath === MINDMAP_PATH
+              ? 'Issue map'
               : activePath.split('/').map((seg, i) => (
                   <span key={i}>
                     {i > 0 && <span className="sep">/</span>}
@@ -455,6 +461,11 @@ export default function Workspace() {
         {activePath === TASKS_PATH && (
           <div className="pane main-pane">
             <TasksView />
+          </div>
+        )}
+        {activePath === MINDMAP_PATH && (
+          <div className="pane main-pane">
+            <MindMapView />
           </div>
         )}
         {activePath && !isViewPath(activePath) && activeIsFolder && (

@@ -5,6 +5,7 @@ import { INDEX_FILE, config } from '../config.js';
 import { listMarkdownFiles, readFileText } from './vault.js';
 import { parseNote } from './markdown.js';
 import { taskRecordFrom, type TaskRecord } from './tasks.js';
+import { issueRecordFrom, type IssueRecord } from './issues.js';
 
 /**
  * QMD — the WebObsidian search engine.
@@ -83,6 +84,8 @@ export class QmdEngine {
   // `type: task` notes (PRD FR-15), keyed by path — built alongside the search
   // index so the Tasks board never triggers a per-request vault walk.
   private tasks = new Map<string, TaskRecord>();
+  // `type: issue` notes (PRD FR-25), same lifecycle as `tasks` (not persisted).
+  private issues = new Map<string, IssueRecord>();
   private ready = false;
 
   constructor() {
@@ -121,6 +124,9 @@ export class QmdEngine {
     const task = taskRecordFrom(rel, note);
     if (task) this.tasks.set(rel, task);
     else this.tasks.delete(rel);
+    const issue = issueRecordFrom(rel, note);
+    if (issue) this.issues.set(rel, issue);
+    else this.issues.delete(rel);
     const body = note.body.length > QmdEngine.MAX_BODY ? note.body.slice(0, QmdEngine.MAX_BODY) : note.body;
     return {
       id: rel,
@@ -141,6 +147,7 @@ export class QmdEngine {
     this.tagSet.clear();
     this.propMeta.clear();
     this.tasks.clear();
+    this.issues.clear();
     for (const rel of files) {
       try {
         this.mini.add(await this.toDoc(rel));
@@ -169,6 +176,7 @@ export class QmdEngine {
     this.tagSet.delete(rel);
     this.propMeta.delete(rel);
     this.tasks.delete(rel);
+    this.issues.delete(rel);
   }
 
   async rename(from: string, to: string): Promise<void> {
@@ -288,6 +296,12 @@ export class QmdEngine {
     return [...this.tasks.values()].sort((a, b) => a.path.localeCompare(b.path));
   }
 
+  /** All `type: issue` notes (PRD FR-25), sorted by path; links are still raw. */
+  async allIssues(): Promise<IssueRecord[]> {
+    if (!this.ready) await this.build();
+    return [...this.issues.values()].sort((a, b) => a.path.localeCompare(b.path));
+  }
+
   /**
    * Rebuild the tasks map from the vault. Unlike the search index (whose
    * staleness after a restart is pre-existing/out of scope — served from the
@@ -305,16 +319,20 @@ export class QmdEngine {
   async refreshTasks(): Promise<void> {
     const files = await listMarkdownFiles();
     const next = new Map<string, TaskRecord>();
+    const nextIssues = new Map<string, IssueRecord>();
     for (const rel of files) {
       try {
         const note = parseNote(rel, await readFileText(rel));
         const task = taskRecordFrom(rel, note);
         if (task) next.set(rel, task);
+        const issue = issueRecordFrom(rel, note);
+        if (issue) nextIssues.set(rel, issue);
       } catch {
         /* skip unreadable */
       }
     }
     this.tasks = next;
+    this.issues = nextIssues;
   }
 
   allTags(): { tag: string; count: number }[] {

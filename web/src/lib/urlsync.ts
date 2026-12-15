@@ -2,7 +2,7 @@
 // /note/<vault-relative-path> (Graph view = /graph, Tasks board = /tasks).
 // Opening such a URL after login opens the note; browser back/forward
 // navigate via popstate.
-import { useStore, GRAPH_PATH, TASKS_PATH, type TasksMode } from './store';
+import { useStore, GRAPH_PATH, TASKS_PATH, MINDMAP_PATH, type TasksMode } from './store';
 
 /**
  * Deep link for a path. The Tasks view carries its mode in the query string
@@ -13,6 +13,7 @@ import { useStore, GRAPH_PATH, TASKS_PATH, type TasksMode } from './store';
 export function pathToUrl(path: string | null, tasksMode: TasksMode = 'board'): string {
   if (!path) return '/';
   if (path === GRAPH_PATH) return '/graph';
+  if (path === MINDMAP_PATH) return '/mindmap';
   if (path === TASKS_PATH) return tasksMode === 'timeline' ? '/tasks?mode=timeline' : '/tasks';
   return `/note/${path.split('/').map(encodeURIComponent).join('/')}`;
 }
@@ -30,6 +31,7 @@ export function modeFromUrl(pathname: string, search: string): TasksMode | null 
 export function urlToPath(pathname: string): string | null {
   if (pathname === '/graph') return GRAPH_PATH;
   if (pathname === '/tasks') return TASKS_PATH;
+  if (pathname === '/mindmap') return MINDMAP_PATH;
   if (pathname.startsWith('/note/')) {
     try {
       const rel = pathname.slice('/note/'.length).split('/').map(decodeURIComponent).join('/');
