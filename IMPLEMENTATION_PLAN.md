@@ -4,7 +4,7 @@
 > Quy ước: `[ ]` chưa làm · `[~]` đang làm · `[x]` xong.
 > Cập nhật file này **mỗi khi** một mục thay đổi trạng thái.
 
-Cập nhật lần cuối: 2026-11-05 (Phase 46 — template picker liệt kê mọi thư mục `templates` thay vì thư mục đầu tiên: FR-17, issue #64; sửa dòng "Checked:" của `templates-empty` render literal thẻ HTML, issue #66)
+Cập nhật lần cuối: 2026-12-15 (Phase 47 — hiệu năng Graph view: sim trong Web Worker, edge bằng Mesh buffer, declutter lưới, giữ vị trí khi lọc: FR-24, xong `[x]`). Trước đó 2026-11-05 (Phase 46 — template picker liệt kê mọi thư mục `templates` thay vì thư mục đầu tiên: FR-17, issue #64; sửa dòng "Checked:" của `templates-empty` render literal thẻ HTML, issue #66)
 
 ---
 
@@ -816,7 +816,48 @@ Cập nhật lần cuối: 2026-11-05 (Phase 46 — template picker liệt kê m
       → `templates-missing`. (Hai lỗi `500` trong console là `GET /api/git/status` — bản sao có `.git` dùng
       `git-lfs` mà host không cài; không liên quan template.)
 
+## Phase 47 — Hiệu năng Graph view: sim trong Web Worker, edge bằng Mesh buffer — FR-24
+- [x] M47.1 `web/src/workers/graphSim.worker.ts` (mới): chuyển d3-force sang module worker cùng origin
+      (Vite bundle, CSP `script-src 'self'` đủ); lực/tham số **giữ nguyên**. Worker lái `sim.tick()` theo
+      `setTimeout` ~16 ms, gửi vị trí bằng `Float32Array` transferable + generation id (main bỏ tick cũ);
+      `pin`/`move`/`unpin` cho kéo node (chuột + long-press), `forces` (alpha 0,3), `reheat` (alpha 0,9);
+      `terminate()` khi unmount; `GraphView.tsx` chỉ copy vị trí trong rAF.
+- [x] M47.2 `web/src/lib/graphSim.ts` (mới, logic thuần dùng chung) + test `node:test` cho các helper.
+- [x] M47.3 `web/src/lib/graphEdges.ts`, `graphEdgeMesh.ts` (mới): cạnh/mũi tên bằng `Mesh` với vertex
+      buffer cấp phát một lần mỗi scene, mở rộng quad trên CPU và ghi đè tại chỗ; zoom chỉ refill (độ dày
+      = `linkThickness / (k·dpr)`); mesh highlight cho cạnh của node hover; **không vẽ cạnh khi bloom**
+      (alpha > 0,3), khung ổn định vẽ đầy đủ như trước. Một render warm-up (sprite + Text + mesh, alpha
+      0,004) trước khung thật để compile/link pipeline không rơi vào khung mở đầu.
+- [x] M47.4 Nhãn: thoát sớm khi alpha chữ ≈ 0 và không hover; `declutter()` dùng lưới đều thay O(k²),
+      kết quả giống hệt, ưu tiên hover rồi degree, nhãn hover luôn hiện (có test so khớp bản quét cặp).
+- [x] M47.5 Debounce ô lọc ~200 ms; dựng lại scene giữ vị trí node còn sống, chỉ gieo node mới (gần
+      neighbour đã có chỗ, không thì đĩa phyllotaxis trung tâm); ≥ 50% đã có vị trí ⇒ restart alpha 0,3,
+      không reset/fit camera, ngược lại bloom đầy đủ.
+- [x] M47.6 Tài liệu: PRD.md v1.25 (FR-24), CHANGELOG.md `### Performance`, README, file này.
+- [x] M47.7 Đo theo tiêu chí FR-24.5 (Chromium headless, 780×437, 14 s mở + 25×wheel −120/2,5 s; bản sao
+      vault 406 node / 4.386 cạnh). **SwiftShader** (cùng môi trường baseline): mở TB **16,94–17,02 ms**
+      (median 16,7; baseline 31,2), khung > 50 ms **1–4** (baseline 46), long task **0–1, tổng 0–50 ms**
+      (baseline 85 task / 5.542 ms), task dài nhất ≤ 50 ms (baseline có khung ≥ 100 ms), sau giây đầu 0
+      long task; zoom TB **18,6–19,2 ms**, > 50 ms **0–3** (baseline 23,8 ms / 12). **GPU thật** (ANGLE
+      Intel UHD 630): mở TB **16,69–16,73 ms**, 1 khung > 50 ms (khung vẽ đầu 67–83 ms), 0 long task;
+      zoom **16,67 ms**, 0 > 50 (baseline 16,74–16,78 / 16,67). Vault tổng hợp **3.004 node**: GPU mở TB
+      **16,76–16,81 ms**, 0–2 khung > 50 ms, 1 long task 58–65 ms trước giây đầu, sau giây đầu 0, khung
+      đầu 225–312 ms, zoom **17,71–17,78 ms** (baseline 98,48 / 107,32 ms, 127 long task 13,5 s); SwiftShader
+      mở TB 59–69 ms (baseline 298,5), zoom 116–121 ms (baseline 394). Worker 300 tick, alpha 0,001,
+      0 NaN, span 3970×3887 (406 node) / 5731×5780 (3004 node). `npm test` server 168 + web 181 PASS,
+      `npm run typecheck` 4 workspace; parity headless 26/26 (arrows kiểm ở k > 0,3 vì dưới đó alpha mũi
+      tên = 0 theo công thức cũ).
+
 ### Nhật ký tiến độ
+- 2026-12-15 (Phase 47 — hiệu năng Graph view, FR-24): baseline đo trên graph 406 node / 4.386 cạnh — mở
+  `/graph` khung TB 31,2 ms, 85 long task tổng 5.542 ms, zoom TB 23,8 ms / 12 khung > 50 ms (SwiftShader).
+  Đã làm: d3-force trong Web Worker (lực giữ nguyên; `Float32Array` transferable + generation id), cạnh
+  và mũi tên bằng `Mesh` buffer cấp phát một lần (refill tại chỗ khi tick/zoom), ẩn cạnh lúc bloom, warm-up
+  pipeline GL bằng một render tạm, declutter nhãn bằng lưới đều, debounce ô lọc + giữ vị trí node khi dựng
+  lại scene. Kết quả: SwiftShader mở TB 16,94–17,02 ms / 0–1 long task ≤ 50 ms / khung > 50 ms 1–4, zoom
+  TB 18,6–19,2 ms; GPU thật mở 16,69–16,73 ms / 0 long task, zoom 16,67 ms; v3000 GPU mở 16,76–16,81 ms,
+  zoom 17,71–17,78 ms, sau giây đầu 0 long task (baseline 98,48 / 107,32 ms). `npm test` 168 server + 181
+  web PASS, typecheck sạch, parity 26/26. PRD lên v1.25; M47.1–M47.7 `[x]`.
 - 2026-11-05 (Phase 46 — template picker liệt kê mọi thư mục `templates`, FR-17, issue #64): người dùng
   báo "the template picker lists nothing" trên production. Truy vết: `findTemplatesFolder()` chỉ trả
   thư mục **đầu tiên** tên `templates` (duyệt theo bề rộng), trong khi vault thật có **hai** —

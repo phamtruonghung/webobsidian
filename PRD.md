@@ -1,7 +1,14 @@
 # PRD — WebObsidian
 
 > Product Requirements Document
-> Phiên bản: 1.24 · Cập nhật: 2026-11-05 · Trạng thái: Draft
+> Phiên bản: 1.25 · Cập nhật: 2026-12-15 · Trạng thái: Draft
+> Changelog 1.25 (FR-24 — hiệu năng Graph view: simulation trong Web Worker, edge bằng Mesh buffer, label
+> declutter theo lưới, giữ vị trí khi lọc): trên graph 406 node / 4.386 cạnh, mở `/graph` chiếm main
+> thread 3,0–4,2 s (47–69 long task, task dài nhất 137–200 ms) và zoom trung bình 26 ms/khung. Chuyển
+> d3-force sang `web/src/workers/graphSim.worker.ts` (lực và tham số **giữ nguyên**, không retune), vẽ
+> cạnh/mũi tên bằng `Mesh` với vertex buffer cấp phát một lần thay vì tessellate lại `Graphics`, declutter
+> nhãn bằng lưới đều thay vì quét O(k²), debounce ô lọc và giữ vị trí node còn sống khi dựng lại scene;
+> ẩn cạnh trong lúc bloom và warm-up pipeline GL trước khung đầu. Không đổi cái được hiển thị/lọc.
 > Changelog 1.24 (FR-17 — sửa lỗi picker không liệt kê template nào, issue #64): modal **New note from
 > template** trên production liệt kê **trống** và mọi truy vấn trả "No matching template". Nguyên nhân
 > **không phải ô lọc**: `findTemplatesFolder()` chỉ trả về **thư mục đầu tiên** tên `templates` (duyệt theo
@@ -1023,6 +1030,41 @@ Mục tiêu: những thuộc tính có **từ vựng đóng** (`status`, `priori
   **task có status ngoài bảng** (`wip-ish`, tạo trong bản sao vault) giữ nguyên giá trị, đứng đầu danh
   sách và **không** bị ghi lại; note `type: system` (ADR, `status: accepted`) **không** hiện picker và giữ
   nguyên text; console/pageerror rỗng; `bash deploy/smoke.sh` trên instance tạm **17 PASS / 0 FAIL**.
+
+### FR-24 · Hiệu năng Graph view: simulation trong Web Worker, edge bằng Mesh buffer (`web/src/components/GraphView.tsx`)
+Mục tiêu: graph vài trăm node / vài nghìn cạnh mở và zoom mượt, **không đổi** layout, lực, tham số hay
+cái được hiển thị/lọc — chỉ đổi nơi chạy và cách vẽ. Đo trên 406 node / 4.386 cạnh (Chromium headless):
+mở `/graph` khung trung bình 26–28 ms, 47–69 long task tổng 3,0–4,2 s, task dài nhất 137–200 ms; zoom
+trung bình 26 ms với 11 khung > 50 ms.
+
+- **FR-24.1 · Simulation trong Web Worker** (`web/src/workers/graphSim.worker.ts`, mới): d3-force chạy
+  trong module worker cùng origin do Vite bundle (CSP `script-src 'self'` vẫn đủ). **Lực và tham số y
+  hệt trước — không retune vật lý.** Worker tự lái `sim.tick()` theo nhịp `setTimeout` ~16 ms và gửi vị
+  trí bằng `Float32Array` **transferable** kèm **generation id**; main thread bỏ tick của generation cũ.
+  Main thread chỉ **copy vị trí** trong vòng render `requestAnimationFrame`. Giao thức tin nhắn: kéo
+  node (chuột và long-press cảm ứng) gửi `pin` / `move` / `unpin`; kéo slider lực gửi `forces` (alpha
+  0,3); nút Animate gửi `reheat` (alpha 0,9). Worker bị `terminate()` khi unmount. Phần logic thuần nằm
+  ở `web/src/lib/graphSim.ts` (dùng chung worker và main, test được bằng `node:test`).
+- **FR-24.2 · Cạnh và mũi tên bằng `Mesh`** (`web/src/lib/graphEdges.ts`, `graphEdgeMesh.ts`, mới): vertex
+  buffer **cấp phát một lần cho mỗi scene**; quad được mở rộng trên CPU rồi **ghi đè tại chỗ**, không
+  tessellate lại `Graphics` mỗi tick/zoom. Zoom chỉ refill (độ dày cố định theo device-pixel =
+  `linkThickness / (k·dpr)`), không triangulate lại. Một mesh highlight nhỏ giữ các cạnh của node đang
+  hover. Trong lúc bloom ban đầu (alpha > 0,3) cạnh **không được vẽ** — chúng là mớ xám không đọc được
+  khi node còn dồn trong đĩa gieo — nên khung ổn định **luôn** vẽ đầy đủ và khung cuối giống hệt trước.
+  Các pipeline GL (sprite node, `Text` nhãn, mesh cạnh + highlight + mũi tên) được **warm-up** bằng một
+  render tạm (alpha 0,004) trước khung thật, để bước compile/link của renderer không rơi vào khung mở đầu.
+- **FR-24.3 · Nhãn**: thoát sớm khi alpha chữ toàn cục ≈ 0 và không có node hover. Declutter dùng
+  **lưới đều** (`declutter()`) thay vì quét cặp O(k²), **kết quả giống hệt**, cùng thứ tự ưu tiên (node
+  hover trước, rồi theo degree) và nhãn đang hover **luôn hiện**.
+- **FR-24.4 · Debounce và giữ vị trí**: ô lọc của graph debounce ~200 ms. Khi dựng lại scene (đổi
+  filter/search), node còn sống **giữ vị trí**; chỉ node mới được gieo (gần một neighbour đã có chỗ, nếu
+  không thì trong đĩa phyllotaxis trung tâm). Nếu **≥ 50%** tập node mới đã có vị trí thì sim khởi động
+  lại ở alpha 0,3 và **không** reset/fit lại camera; ngược lại bloom đầy đủ như cũ.
+- **FR-24.5 · Tiêu chí chấp nhận** (đo lại đúng graph 406 node / 4.386 cạnh, Chromium headless): **mở**
+  — tổng long task ≤ 1 s, không task nào > 100 ms, khung trung bình ≤ 16,7 ms, ≤ 5 khung > 50 ms;
+  **zoom** — trung bình ≤ 20 ms, ≤ 2 khung > 50 ms; vault tổng hợp 3.000 note mở không có long task
+  > 100 ms sau giây đầu tiên. `npm run typecheck` và `npm test` sạch; layout và cái được hiển thị/lọc
+  không đổi so với trước.
 
 ## 4. Yêu cầu phi chức năng (NFR)
 - **Bảo mật**: password hash scrypt, JWT secret tự sinh, API key hash khi lưu, path traversal guard
