@@ -8,7 +8,9 @@
 > (`GraphView.tsx` không đổi). Node = mọi vấn đề + mọi task, màu theo trạng thái; cạnh khử trùng theo cặp
 > (task-issue > task-parent > related > link). Server `IssueRecord`/`TaskRecord` thêm `links`/`linksRaw`
 > (wikilink trong thân note). Mô hình thuần `web/src/lib/issueGraph.ts`; code cây (`buildForest`/`layoutForest`/
-> `filterForest`…) và CSS `.mindmap-*` của cây bị gỡ. Thao tác (menu, inline input) giữ nguyên, đặt tại node.
+> `filterForest`…) và CSS `.mindmap-*` của cây bị gỡ. Thao tác trên node đi qua menu chuột phải/`⋯` + ô nhập
+> inline overlay (tạo task/subtask, đổi trạng thái, đổi tên, link/unlink, xoá); các affordance chỉ có trên thẻ
+> cây (nút `+` trên node, checkbox trạng thái, double-click đổi tên, phím tắt bàn phím) bị gỡ cùng cây.
 > Changelog 1.27 (FR-25 — mind map phủ mọi task, 2 nhóm góc, màu theo trạng thái): **mọi task đều lên map** —
 > vị trí: dưới task cha (`parent`), nếu không thì dưới vấn đề (`issue`), nếu không thì vào nhóm **Tasks**.
 > Hai **nhóm góc** ảo **Issues** và **Tasks** (không phải note trong vault) luôn hiện, có badge đếm, thu gọn
@@ -1098,12 +1100,17 @@ trên frontmatter — không DB, không sync, không dependency runtime mới.
   - **Việc cần làm** = note `type: task` (đúng FR-15) có `issue: "[[<vấn đề>]]"`. **Việc con** = task có
     `parent: "[[<task cha>]]"` (lồng không giới hạn cấp); việc con được tạo từ mind map mang **cả**
     `parent` lẫn `issue` (của tổ tiên) để vẫn lọc được theo vấn đề trên board.
-  - **Quy tắc dựng cây**: task có `parent` resolve được tới một task → con của task đó (ưu tiên hơn
+  - **Quy tắc dựng cây** (v1.27 — **đã thay bởi quy tắc nối cạnh v1.28**): task có `parent` resolve được tới một task → con của task đó (ưu tiên hơn
     `issue`); không thì có `issue` resolve được tới một vấn đề → con trực tiếp của vấn đề; còn lại (link
     không resolve được, **hoặc** task không khai báo cả `issue` lẫn `parent`) → nhóm góc ảo **"Tasks"**
     (FR-25.4b). **Mọi** task đều hiện trên mind map — không còn nhóm "Unlinked". **Chu trình**
     `parent` (A→B→A) bị cắt ở cạnh khép vòng, node đó gắn cờ ⚠ + tooltip "parent cycle" — không bao giờ
     lặp vô hạn. Task có `issue` khác vấn đề của cha → theo cha (cây là nguồn sự thật hiển thị).
+  - **Cạnh (v1.28)**: view là network vô hướng nên không còn "dựng cây", nhóm góc ảo hay cờ chu trình.
+    **Mọi** task vẫn là node; cạnh sinh từ `parent` (task–task), `issue` (task–vấn đề), `related`
+    (vấn đề–vấn đề, vô hướng) và body `links` giữa hai node bất kỳ, khử trùng theo cặp không thứ tự với
+    ưu tiên loại `task-issue` > `task-parent` > `related` > `link` (FR-25.4); link không resolve/không
+    phải node bị bỏ qua. Task có `parent` lẫn `issue` có thể có cả hai cạnh.
   - **Liên hệ** `related` là **vô hướng**: A liệt kê B *hoặc* B liệt kê A đều là một cạnh A–B (khử trùng).
     Link không resolve được hoặc trỏ tới note không phải vấn đề → bỏ qua khi vẽ, **không** tự xoá khỏi
     file.
@@ -1157,29 +1164,35 @@ trên frontmatter — không DB, không sync, không dependency runtime mới.
 - **FR-25.5 · Thao tác ngay trên mind map** (mọi ghi đi qua `PUT /api/files/content` với `baseVersion`
   (CAS, FR-15) hoặc API file sẵn có; optimistic khi hợp lý, thất bại → `notify('<hành động> "<title>":
   <message>')` và refresh):
-  - **Tạo**: nút "New issue" (toolbar) và nút `+` trên node vấn đề ("Add task") / node task ("Add
-    subtask") → ô nhập title inline (Enter tạo, Esc huỷ). Note mới: vấn đề vào **thư mục vấn đề** (chọn
+  - **Menu node** (v1.28: cửa vào **duy nhất** cho thao tác — chuột phải lên node hoặc nút nổi `⋯` cạnh
+    node đang chọn): "Rename", "Add task" (node vấn đề) / "Add subtask" (node task), "Set status →"
+    (4 trạng thái chuẩn), "Link related issue…" + "Unlink → <vấn đề>" (node vấn đề), "Delete". Ô nhập
+    inline hiện như overlay DOM tại vị trí node (Enter xác nhận, Esc huỷ). Các affordance chỉ có trên
+    thẻ cây cũ — nút `+` trên node, checkbox trạng thái, double-click đổi tên, phím tắt bàn phím
+    (Enter/Tab/F2/Delete/Space) — **đã gỡ** cùng cây ở v1.28.
+  - **Tạo**: nút "New issue" (toolbar) tạo vấn đề; menu node "Add task" / "Add subtask" tạo task/việc
+    con → ô nhập title inline. Note mới: vấn đề vào **thư mục vấn đề** (chọn
     trên toolbar, mặc định thư mục chứa nhiều vấn đề nhất, không có thì `Issues`; nhớ ở `localStorage`),
     task/việc con vào **cùng thư mục với note cha**. Tên file `<slug(title)>.md` (`slugify` của FR-17,
     trùng thì `-2`, `-3`… bằng `uniqueNotePath`), frontmatter: `type`, `title`, `status: open`,
     `issue`/`parent`, `created: <hôm nay>`, `updated: <hôm nay>`; thân rỗng `# <title>`. Tạo xong
     **không** mở note (ở lại mind map), node mới được chọn.
-  - **Đổi trạng thái**: checkbox trên node bật `done` ↔ `open`; menu node (`⋯`/chuột phải) "Set status →"
-    4 trạng thái chuẩn. Dùng `setTaskStatus` (FR-15) cho cả vấn đề lẫn task.
+  - **Đổi trạng thái**: menu node "Set status →" 4 trạng thái chuẩn (không còn checkbox trên node);
+    node đổi màu ngay, không reset camera. Dùng `setTaskStatus` (FR-15) cho cả vấn đề lẫn task.
   - **Nối/gỡ liên hệ**: menu vấn đề "Link related issue…" → danh sách chọn các vấn đề khác (lọc theo
     title); ghi thêm link vào `related` của **vấn đề nguồn**. "Unlink → <vấn đề>" gỡ link khỏi `related`
     của **cả hai** phía nếu có. Ghi list bằng hàm thuần `setFrontmatterList(content, key, values, today)`
     (cùng "phẫu thuật" frontmatter với `setTaskStatus`: chỉ thay block `related:` + `updated:`, giữ BOM/
     CRLF/thứ tự key/thân; list rỗng → xoá hẳn key); giá trị ghi dạng block list `- "[[…]]"`.
-  - **Đổi tên**: double-click title / menu "Rename" → sửa inline; chỉ đổi dòng **`title:`** (+`updated`),
+  - **Đổi tên**: menu "Rename" → sửa inline; chỉ đổi dòng **`title:`** (+`updated`),
     **không đổi tên file** — rename file không cập nhật wikilink trong app này nên đổi tên file sẽ làm gãy
     `issue`/`parent`/`related` trỏ tới nó.
-  - **Xoá**: menu "Delete" → `confirm()` nêu số note sẽ xoá (node + **mọi hậu duệ** trong cây); xoá bằng
-    `DELETE /api/files` (vào thùng rác, khôi phục được, FR-1). Xoá một vấn đề **không** sửa `related` của
-    vấn đề khác (link gãy chỉ bị bỏ qua khi vẽ).
-  - **Mở note**: click title → mở note bằng hành vi mở file hiện có.
-  - Bàn phím: node chọn được bằng click; Enter mở, `Tab` thêm con, `F2` đổi tên, `Delete` xoá, Space
-    đổi done.
+  - **Xoá**: menu "Delete" → `confirm()` nêu số note sẽ xoá (node + **mọi hậu duệ** theo `parent`/`issue`);
+    xoá bằng `DELETE /api/files` (vào thùng rác, khôi phục được, FR-1). Xoá một vấn đề **không** sửa
+    `related` của vấn đề khác (link gãy chỉ bị bỏ qua khi vẽ).
+  - **Mở note / chọn**: click node = chọn node (giữ selection state) + mở note bằng hành vi mở file hiện có.
+  - **Bàn phím** (v1.28): không còn phím tắt trên node; chỉ ô nhập inline/picker nhận Enter (xác nhận) và
+    Esc (huỷ), ô thư mục vấn đề nhận Enter để lưu.
 - **FR-25.6 · Kiểm thử** (v1.28: web test thay bằng `web/tests/issueGraph.test.ts` — `buildIssueGraph`, khử trùng cạnh
   theo ưu tiên loại, `filterIssueGraph` (folder/q+1-hop/hideDone), `labelPriority`/`labelOrder`, fixture 15 vấn đề/
   111 task; server test thêm `links`/`linksRaw` ở `routes/issues.test.ts` và `services/tasks.test.ts`). Bản v1.27: unit test thuần server (`issueRecordFrom`, `related` scalar/list/khử trùng/bỏ
@@ -1188,10 +1201,11 @@ trên frontmatter — không DB, không sync, không dependency runtime mới.
   task → subtask, `parent` ưu tiên `issue`, mọi task đều được map, hai nhóm góc Issues + Tasks luôn có kể
   cả khi rỗng, task link gãy/không khai báo vào nhóm Tasks, chu trình, cạnh `related` vô hướng khử trùng),
   `cardStatus` (`waiting`→blocked, done, trạng thái vấn đề, unknown, góc không có trạng thái), layout
-  (không chồng node, cha căn giữa con, thu gọn ẩn hậu duệ), lọc/hide-done giữ cả hai góc và tổ tiên, `setFrontmatterList`
-  (thêm/thay/xoá key, giữ CRLF/BOM/thân), sinh nội dung note mới. Kiểm chứng DOM bằng Chromium headless:
-  tạo vấn đề → task → việc con, nối liên hệ, đổi trạng thái, đổi tên, xoá — đối chiếu nội dung file trên
-  đĩa sau mỗi bước; reload `/mindmap` giữ view. `deploy/smoke.sh` thêm `GET /api/issues` không session → 401.
+  (không chồng node, cha căn giữa con, thu gọn ẩn hậu duệ) — **các test cây này đã gỡ ở v1.28 cùng code cây**;
+  giữ lại `setFrontmatterList` (thêm/thay/xoá key, giữ CRLF/BOM/thân) và sinh nội dung note mới. Kiểm chứng
+  DOM bằng Chromium headless (v1.27, trên cây): tạo vấn đề → task → việc con, nối liên hệ, đổi trạng thái, đổi
+  tên, xoá — đối chiếu nội dung file trên đĩa sau mỗi bước; reload `/mindmap` giữ view. `deploy/smoke.sh` thêm
+  `GET /api/issues` không session → 401.
 - **Non-goals (v1)**: không kéo-thả để đổi cha/đổi vấn đề, không dependency/blocked-by giữa task (chỉ
   cha–con), không lưu vị trí node tự do, không export ảnh, không realtime multi-user, không đổi tên file.
 

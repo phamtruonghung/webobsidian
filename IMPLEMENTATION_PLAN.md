@@ -870,14 +870,20 @@ Cập nhật lần cuối: 2026-12-15 (Phase 48 — M48.7–M48.9: Issue map th�
 - [x] M48.9 Web view `IssueNetworkCanvas.tsx` thay tidy tree: tái dùng `graphSim`/worker/`graphEdgeMesh`/PixiJS
       (GraphView không đổi), pan/zoom √zoom, kéo/pin node, hover, nhãn tỉa, auto-fit một lần, warm restart; click =
       chọn + mở note, chuột phải/`⋯` mở menu thao tác, inline input overlay; thống kê "N issues · M tasks · E links";
-      gỡ CSS `.mindmap-*` của cây; typecheck/test/build + kiểm chứng Chromium
+      gỡ CSS `.mindmap-*` của cây; typecheck/test/build + kiểm chứng Chromium trên **vault fixture dựng tay**
+      (15 vấn đề · 111 task · 113 cạnh); **chưa** chạy render trên dữ liệu thật LXC 107
 
 ### Nhật ký tiến độ
 - 2026-12-15 (Phase 48 — M48.7–M48.9, FR-25, xong): Issue map đổi từ tidy tree trái→phải sang network
   force-directed như Graph view. `IssueNetworkCanvas.tsx` tái dùng `graphSim` + worker + `graphEdgeMesh` + PixiJS
   (không sửa GraphView); mô hình thuần `issueGraph.ts` (node = mọi vấn đề + task, màu theo trạng thái, vấn đề là
   hub có viền; cạnh khử trùng task-issue > task-parent > related > link). Server thêm `links`/`linksRaw`. Gỡ code
-  cây + CSS `.mindmap-*`. PRD 1.28. Đã kiểm chứng: typecheck, test (server + web), build, và smoke test trình duyệt (vault 15 issue · 111 task: layout force, màu trạng thái, hover, menu chuột phải, Set status không reset camera, Hide done, lọc tiêu đề).
+  cây + CSS `.mindmap-*`. PRD 1.28. Đã kiểm chứng: typecheck, test (server + web), build, và smoke test trình
+  duyệt (Chromium headless) trên **vault fixture dựng tay** (15 vấn đề · 111 task → 126 node · 113 cạnh: layout
+  force, màu trạng thái, hover, menu chuột phải, Set status không reset camera, Hide done, lọc tiêu đề).
+  **Chưa chạy** render trên vault thật LXC 107. Hình dạng dữ liệu thật (baseline 2026-12-15): 15 vấn đề (14 topic
+  Gemba + `Issues/issue.md` của owner) + 111 task = **126 node**, **~300+ cạnh** khử trùng theo cặp (111 cạnh
+  task-issue + 177 cạnh task↔task từ body wikilink `Related:` + cạnh `related` giữa vấn đề; chưa đo trực tiếp).
 - 2026-12-15 (Phase 48 — M48.6, FR-25): `buildForest` map mọi task; nơi đặt = task cha, else vấn đề, else nhóm
   Tasks. Hai nhóm góc ảo Issues/Tasks (luôn hiện, badge đếm, thu gọn, không action) thay "Unlinked". Thẻ
   có `data-status`/`status-<id>` (helper `cardStatus`, `waiting`→blocked), CSS viền trái + nền nhạt + chấm,
