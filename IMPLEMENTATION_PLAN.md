@@ -4,7 +4,7 @@
 > Quy ước: `[ ]` chưa làm · `[~]` đang làm · `[x]` xong.
 > Cập nhật file này **mỗi khi** một mục thay đổi trạng thái.
 
-Cập nhật lần cuối: 2026-12-15 (Phase 48 — M48.6: mind map phủ mọi task, nhóm góc Issues/Tasks, màu trạng thái + legend, FR-25). Trước đó 2026-12-15 (Phase 48 — Issue mind map: vấn đề, việc cần làm, việc con, liên hệ `related` — FR-25, xong M48.1–M48.5). Trước đó 2026-12-15 (Phase 47 — hiệu năng Graph view: sim trong Web Worker, edge bằng Mesh buffer, declutter lưới, giữ vị trí khi lọc: FR-24, xong `[x]`). Trước đó 2026-11-05 (Phase 46 — template picker liệt kê mọi thư mục `templates` thay vì thư mục đầu tiên: FR-17, issue #64; sửa dòng "Checked:" của `templates-empty` render literal thẻ HTML, issue #66)
+Cập nhật lần cuối: 2026-12-15 (Phase 48 — M48.7–M48.9: Issue map thành network force-directed như Graph view, server `links`/`linksRaw`, FR-25). Trước đó 2026-12-15 (Phase 48 — M48.6: mind map phủ mọi task, nhóm góc Issues/Tasks, màu trạng thái + legend, FR-25). Trước đó 2026-12-15 (Phase 48 — Issue mind map: vấn đề, việc cần làm, việc con, liên hệ `related` — FR-25, xong M48.1–M48.5). Trước đó 2026-12-15 (Phase 47 — hiệu năng Graph view: sim trong Web Worker, edge bằng Mesh buffer, declutter lưới, giữ vị trí khi lọc: FR-24, xong `[x]`). Trước đó 2026-11-05 (Phase 46 — template picker liệt kê mọi thư mục `templates` thay vì thư mục đầu tiên: FR-17, issue #64; sửa dòng "Checked:" của `templates-empty` render literal thẻ HTML, issue #66)
 
 ---
 
@@ -862,8 +862,22 @@ Cập nhật lần cuối: 2026-12-15 (Phase 48 — M48.6: mind map phủ mọi 
 - [x] M48.6 Mọi task lên map (task cha > vấn đề > nhóm Tasks), hai nhóm góc ảo Issues/Tasks thay "Unlinked"
       (luôn hiện, badge đếm, thu gọn, không action), màu cả thẻ theo trạng thái + legend toolbar; test
       `cardStatus` + typecheck/test/build
+- [x] M48.7 Server: `TaskRecord`/`IssueRecord` thêm `linksRaw` (wikilink trong thân, lúc index) + `links` (resolve
+      lúc request, khử trùng, bỏ self/unresolved); test `routes/issues.test.ts`, `services/tasks.test.ts`
+- [x] M48.8 Web lib `web/src/lib/issueGraph.ts` (`buildIssueGraph`, `filterIssueGraph`, `labelPriority`/`labelOrder`;
+      cạnh task-issue > task-parent > related > link) + test `web/tests/issueGraph.test.ts` (fixture 15 vấn đề/111
+      task); gỡ code cây `buildForest`/`layoutForest`/`filterForest`/`relatedEdges`
+- [x] M48.9 Web view `IssueNetworkCanvas.tsx` thay tidy tree: tái dùng `graphSim`/worker/`graphEdgeMesh`/PixiJS
+      (GraphView không đổi), pan/zoom √zoom, kéo/pin node, hover, nhãn tỉa, auto-fit một lần, warm restart; click =
+      chọn + mở note, chuột phải/`⋯` mở menu thao tác, inline input overlay; thống kê "N issues · M tasks · E links";
+      gỡ CSS `.mindmap-*` của cây; typecheck/test/build + kiểm chứng Chromium
 
 ### Nhật ký tiến độ
+- 2026-12-15 (Phase 48 — M48.7–M48.9, FR-25, xong): Issue map đổi từ tidy tree trái→phải sang network
+  force-directed như Graph view. `IssueNetworkCanvas.tsx` tái dùng `graphSim` + worker + `graphEdgeMesh` + PixiJS
+  (không sửa GraphView); mô hình thuần `issueGraph.ts` (node = mọi vấn đề + task, màu theo trạng thái, vấn đề là
+  hub có viền; cạnh khử trùng task-issue > task-parent > related > link). Server thêm `links`/`linksRaw`. Gỡ code
+  cây + CSS `.mindmap-*`. PRD 1.28. Đã kiểm chứng: typecheck, test (server + web), build, và smoke test trình duyệt (vault 15 issue · 111 task: layout force, màu trạng thái, hover, menu chuột phải, Set status không reset camera, Hide done, lọc tiêu đề).
 - 2026-12-15 (Phase 48 — M48.6, FR-25): `buildForest` map mọi task; nơi đặt = task cha, else vấn đề, else nhóm
   Tasks. Hai nhóm góc ảo Issues/Tasks (luôn hiện, badge đếm, thu gọn, không action) thay "Unlinked". Thẻ
   có `data-status`/`status-<id>` (helper `cardStatus`, `waiting`→blocked), CSS viền trái + nền nhạt + chấm,

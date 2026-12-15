@@ -6,7 +6,23 @@ changes. The format is loosely based on [Keep a Changelog](https://keepachangelo
 
 ## [Unreleased]
 
+### Changed
+- **The Issue map is now a force-directed network, like the Graph view.** The left-to-right tree is
+  gone. Every issue and every task is a node (issues are larger hubs with a ring; fill follows status,
+  done tasks are muted), laid out by the same d3-force worker and PixiJS renderer as `/graph`, with
+  the same pan, cursor-anchored zoom, node dragging (pin/unpin), neighbour highlight on hover,
+  decluttered labels, one-time auto-fit and warm restart when data changes. Edges are deduplicated per
+  pair (task-issue, task-parent, `related`, then body wikilinks). Click a node to select and open its
+  note; right-click or the floating `⋯` button opens the existing actions (rename, add task/subtask,
+  set status, link/unlink related, delete). The toolbar stays and gains an "N issues · M tasks · E
+  links" line. Card-only affordances went with the tree: the per-card status checkbox, inline `+`,
+  double-click rename, card keyboard shortcuts, collapse toggles, zoom/Fit buttons and progress/due
+  badges. Use the actions menu and canvas pan/zoom instead.
+
 ### Added
+- **`/api/issues` returns body wikilinks.** Each issue and task record gains `linksRaw` (wikilink
+  targets in the note body, captured at index time) and `links` (resolved per request like `related`:
+  deduplicated, self and unresolved links dropped).
 - **Issue map shows every task, with status colours.** All tasks now appear on the map: under their
   parent task, else under their issue, else in the **Tasks** group. Two virtual corner groups, **Issues**
   and **Tasks** (not vault notes), are always shown with a count, can be collapsed and have no actions;

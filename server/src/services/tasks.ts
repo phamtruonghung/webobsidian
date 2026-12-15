@@ -21,6 +21,8 @@ export interface TaskRecord {
   parent: string | null; // FR-25: resolved vault path of the `parent:` link; null when absent/broken
   issueRaw: string | null; // raw `issue:` link string, null when the key is absent/empty
   parentRaw: string | null; // raw `parent:` link string, null when the key is absent/empty
+  links: string[]; // body wikilinks resolved to vault paths, deduped, self dropped, unresolved dropped (request time)
+  linksRaw: string[]; // body wikilink targets as written (parseNote(...).links)
 }
 
 /** Canonical statuses / columns, in board order. */
@@ -114,6 +116,8 @@ export function taskRecordFrom(rel: string, note: ParsedNote): TaskRecord | null
     parent: null,
     issueRaw: rawLink(note.frontmatter?.issue),
     parentRaw: rawLink(note.frontmatter?.parent),
+    links: [],
+    linksRaw: [...(note.links ?? [])],
   };
 }
 
@@ -153,12 +157,28 @@ export function resolveRawLink(raw: string | null, resolve: (target: string) => 
   return target ? (resolve(target) ?? null) : null;
 }
 
+/** Resolve raw body-link targets: dedupe, drop self and unresolved. */
+export function resolveBodyLinks(
+  self: string,
+  raws: string[],
+  resolve: (target: string) => string | undefined,
+): string[] {
+  const seen = new Set<string>();
+  for (const raw of raws) {
+    const t = linkTarget(raw);
+    const p = t ? resolve(t) : undefined;
+    if (p && p !== self) seen.add(p);
+  }
+  return [...seen];
+}
+
 /** Copy of the records with issue/parent resolved at request time. */
 export function resolveTaskLinks(tasks: TaskRecord[], resolve: (target: string) => string | undefined): TaskRecord[] {
   return tasks.map((t) => ({
     ...t,
     issue: resolveRawLink(t.issueRaw, resolve),
     parent: resolveRawLink(t.parentRaw, resolve),
+    links: resolveBodyLinks(t.path, t.linksRaw, resolve),
   }));
 }
 
