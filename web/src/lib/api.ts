@@ -81,6 +81,24 @@ export interface TaskRecord {
   created: string | null;
   updated: string | null;
   tags: string[];
+  // Issue mind map (FR-25): resolved vault paths (null when missing/unresolved) + raw link strings.
+  issue: string | null;
+  parent: string | null;
+  issueRaw: string | null;
+  parentRaw: string | null;
+}
+
+// Issue mind map (FR-25). Keep in sync with server/src/services/issues.ts's IssueRecord.
+export interface IssueRecord {
+  path: string;
+  title: string;
+  status: string;
+  statusRaw: string | null;
+  related: string[]; // resolved vault paths
+  relatedRaw: string[];
+  tags: string[];
+  created: string | null;
+  updated: string | null;
 }
 
 /**
@@ -254,6 +272,12 @@ export const api = {
     const s = qs.toString();
     return req<{ tasks: TaskRecord[] }>(`/api/tasks${s ? `?${s}` : ''}`);
   },
+
+  // issue mind map (FR-25)
+  issues: (folder?: string) =>
+    req<{ issues: IssueRecord[]; tasks: TaskRecord[] }>(
+      `/api/issues${folder ? `?folder=${encodeURIComponent(folder)}` : ''}`,
+    ),
 
   // ui state (workspace persistence, shared across browsers)
   getUiState: () => req<any>('/api/uistate/'),

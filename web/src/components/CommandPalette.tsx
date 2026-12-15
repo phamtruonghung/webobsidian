@@ -34,6 +34,7 @@ export default function CommandPalette() {
   const setTrash = useStore((s) => s.setTrash);
   const setGraph = useStore((s) => s.setGraph);
   const openTasks = useStore((s) => s.openTasks);
+  const openMindMap = useStore((s) => s.openMindMap);
   const setTasksMode = useStore((s) => s.setTasksMode);
   const setLeftPanel = useStore((s) => s.setLeftPanel);
   const setViewMode = useStore((s) => s.setViewMode);
@@ -62,6 +63,7 @@ export default function CommandPalette() {
       { id: 'bookmarks', title: 'Open bookmarks & recent', run: () => setLeftPanel('bookmarks') },
       { id: 'graph', title: 'Open graph view', run: () => setGraph(true) },
       { id: 'tasks', title: 'Open tasks board', run: () => openTasks() },
+      { id: 'mindmap', title: 'Open issue mind map', run: () => openMindMap() },
       {
         id: 'tasks-timeline',
         title: 'Open tasks timeline',
@@ -88,7 +90,7 @@ export default function CommandPalette() {
           }
         } },
     ],
-    [save, setLeftPanel, setGraph, openTasks, setSettings, setTrash, setViewMode, activePath, toggleBookmark, openToSide, openDailyNote, newNote, newCanvas, notify],
+    [save, setLeftPanel, setGraph, openTasks, openMindMap, setSettings, setTrash, setViewMode, activePath, toggleBookmark, openToSide, openDailyNote, newNote, newCanvas, notify],
   );
 
   const items = useMemo(() => {

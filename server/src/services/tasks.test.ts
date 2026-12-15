@@ -241,3 +241,66 @@ describe('filterTasks', () => {
     expect(out.map((t) => t.path)).toEqual(['Wiki/tasks/a.md']);
   });
 });
+
+import { linkTarget, resolveTaskLinks } from './tasks.js';
+import { issueRecordFrom, resolveIssues } from './issues.js';
+
+describe('linkTarget / task issue+parent (FR-25)', () => {
+  it('extracts the target from wikilink forms and bare names', () => {
+    expect(linkTarget('[[Issues/foo|x]]')).toBe('Issues/foo');
+    expect(linkTarget('[[foo#h]]')).toBe('foo');
+    expect(linkTarget('foo')).toBe('foo');
+    expect(linkTarget('[[ ]]')).toBeNull();
+    expect(linkTarget(null)).toBeNull();
+  });
+
+  it('taskRecordFrom keeps issue/parent raw, handling the nested-array shape', () => {
+    const t = taskRecordFrom('T/a.md', note('T/a.md', '---\ntype: task\nissue: "[[Issues/foo|x]]"\nparent: [[T/b]]\n---\nbody'))!;
+    expect(t.issueRaw).toBe('[[Issues/foo|x]]');
+    expect(t.parentRaw).toBe('[[T/b]]');
+    expect(t.issue).toBeNull();
+    expect(t.parent).toBeNull();
+    const none = taskRecordFrom('T/c.md', note('T/c.md', '---\ntype: task\n---\n'))!;
+    expect(none.issueRaw).toBeNull();
+    expect(none.parentRaw).toBeNull();
+  });
+
+  it('resolveTaskLinks resolves through the callback, null when broken', () => {
+    const t = taskRecordFrom('T/a.md', note('T/a.md', '---\ntype: task\nissue: "[[foo]]"\nparent: "[[gone]]"\n---\n'))!;
+    const [r] = resolveTaskLinks([t], (x) => (x === 'foo' ? 'Issues/foo.md' : undefined));
+    expect(r.issue).toBe('Issues/foo.md');
+    expect(r.parent).toBeNull();
+    expect(r.parentRaw).toBe('[[gone]]');
+  });
+});
+
+describe('issueRecordFrom (FR-25)', () => {
+  const mk = (rel: string, fm: string) => issueRecordFrom(rel, note(rel, `---\n${fm}\n---\nbody`));
+
+  it('selects type: issue, case/trim-insensitive, excludes templates and other types', () => {
+    expect(mk('Issues/a.md', 'type: " Issue "')?.path).toBe('Issues/a.md');
+    expect(mk('Issues/templates/a.md', 'type: issue')).toBeNull();
+    expect(mk('Issues/a.md', 'type: task')).toBeNull();
+  });
+
+  it('normalises status and defaults to open', () => {
+    expect(mk('I/a.md', 'type: issue\nstatus: doing')).toMatchObject({ status: 'in-progress', statusRaw: 'doing' });
+    expect(mk('I/a.md', 'type: issue')).toMatchObject({ status: 'open', statusRaw: null });
+  });
+
+  it('related accepts list, scalar and nested-array shapes', () => {
+    expect(mk('I/a.md', 'type: issue\nrelated: ["[[I/b]]", "[[c|x]]"]')!.relatedRaw).toEqual(['[[I/b]]', '[[c|x]]']);
+    expect(mk('I/a.md', 'type: issue\nrelated: "[[I/b]]"')!.relatedRaw).toEqual(['[[I/b]]']);
+    expect(mk('I/a.md', 'type: issue\nrelated: [[I/b]]')!.relatedRaw).toEqual(['[[I/b]]']);
+    expect(mk('I/a.md', 'type: issue')!.relatedRaw).toEqual([]);
+  });
+
+  it('resolveIssues dedupes, drops self, unresolved and non-issue targets', () => {
+    const a = mk('I/a.md', 'type: issue\nrelated: ["[[b]]", "[[I/b]]", "[[a]]", "[[nope]]", "[[task]]"]')!;
+    const b = mk('I/b.md', 'type: issue')!;
+    const map: Record<string, string> = { b: 'I/b.md', 'I/b': 'I/b.md', a: 'I/a.md', task: 'T/t.md' };
+    const out = resolveIssues([a, b], (x) => map[x]);
+    expect(out[0].related).toEqual(['I/b.md']);
+    expect(out[0].relatedRaw).toHaveLength(5);
+  });
+});

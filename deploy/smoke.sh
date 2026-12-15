@@ -110,6 +110,10 @@ fi
 read -r code body < <(http GET /api/tasks)
 chk "GET /api/tasks without a session is 401" "401" "$code"
 
+# 5b. Issue mind map (FR-25): same guard contract.
+read -r code body < <(http GET /api/issues)
+chk "GET /api/issues without a session is 401" "401" "$code"
+
 if [[ -n "$env_pw" ]]; then
   jar="$(mktemp)"
   login_code="$(curl -s -m 15 -c "$jar" -o /dev/null -w '%{http_code}' -X POST "$BASE/auth/login" \

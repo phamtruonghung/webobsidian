@@ -26,6 +26,7 @@ All `{path}` values are vault-relative (URL-encode slashes are fine, e.g. `Notes
 | GET | `/api/v1/backlinks?path=` | read | Notes linking to a path |
 | GET | `/api/v1/tags` | read | All tags with counts |
 | GET | `/api/v1/tasks?folder=&status=&priority=&owner=&q=` | read | `type: task` notes (Kanban board state), normalised and filterable |
+| GET | `/api/v1/issues?folder=` | read | `type: issue` notes with resolved `related` links, plus ALL tasks with resolved `issue`/`parent` (issue mind map, FR-25) |
 
 ## Reading and editing without clobbering
 
@@ -162,6 +163,23 @@ curl -H "X-API-Key: $KEY" "$BASE/tasks?folder=Wiki/tasks&status=blocked&owner=hu
 verbatim (its own board column) instead of being coerced; a missing `status:` key defaults to
 `open` with `statusRaw: null`. A note only appears here when its frontmatter `type` is `task` and
 no path segment is named `templates` (so `Wiki/templates/task.md` itself is excluded).
+
+Tasks also carry `issue` / `parent` (FR-25): the vault path the `issue:` / `parent:` wikilink resolves to
+(`null` when absent or broken) plus `issueRaw` / `parentRaw` (the raw link string, `null` when the key is
+absent).
+
+```jsonc
+// GET /issues?folder=  (folder filters issues only; `tasks` is always every task)
+{ "issues": [
+  { "path": "Issues/power.md", "title": "Power", "status": "open", "statusRaw": null,
+    "related": ["Issues/network.md"], "relatedRaw": ["[[Issues/network|net]]"],
+    "tags": [], "created": "2026-09-15", "updated": "2026-09-15" }
+],
+  "tasks": [ /* TaskRecord[] as above, issue/parent resolved */ ] }
+```
+
+`related` is resolved to vault paths, de-duplicated, without the issue itself and without targets that
+are not `type: issue` notes. A note is an issue when its `type` is `issue` (outside `templates` folders).
 
 ## Error responses
 

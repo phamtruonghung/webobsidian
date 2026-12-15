@@ -4,7 +4,7 @@
 > Quy ước: `[ ]` chưa làm · `[~]` đang làm · `[x]` xong.
 > Cập nhật file này **mỗi khi** một mục thay đổi trạng thái.
 
-Cập nhật lần cuối: 2026-12-15 (Phase 47 — hiệu năng Graph view: sim trong Web Worker, edge bằng Mesh buffer, declutter lưới, giữ vị trí khi lọc: FR-24, xong `[x]`). Trước đó 2026-11-05 (Phase 46 — template picker liệt kê mọi thư mục `templates` thay vì thư mục đầu tiên: FR-17, issue #64; sửa dòng "Checked:" của `templates-empty` render literal thẻ HTML, issue #66)
+Cập nhật lần cuối: 2026-12-15 (Phase 48 — Issue mind map: vấn đề, việc cần làm, việc con, liên hệ `related` — FR-25, xong M48.1–M48.5). Trước đó 2026-12-15 (Phase 47 — hiệu năng Graph view: sim trong Web Worker, edge bằng Mesh buffer, declutter lưới, giữ vị trí khi lọc: FR-24, xong `[x]`). Trước đó 2026-11-05 (Phase 46 — template picker liệt kê mọi thư mục `templates` thay vì thư mục đầu tiên: FR-17, issue #64; sửa dòng "Checked:" của `templates-empty` render literal thẻ HTML, issue #66)
 
 ---
 
@@ -848,7 +848,37 @@ Cập nhật lần cuối: 2026-12-15 (Phase 47 — hiệu năng Graph view: sim
       `npm run typecheck` 4 workspace; parity headless 26/26 (arrows kiểm ở k > 0,3 vì dưới đó alpha mũi
       tên = 0 theo công thức cũ).
 
+## Phase 48 — Issue mind map: vấn đề → việc cần làm → việc con, liên hệ `related` — FR-25 (theo yêu cầu người dùng)
+- [x] M48.1 Server: `TaskRecord` thêm `issue`/`parent` (+`issueRaw`/`parentRaw`), module `services/issues.ts`
+      (`IssueRecord`, `issueRecordFrom`), map `issues` trong QMD index, route `GET /api/issues` + `GET
+      /api/v1/issues`, smoke assertion, unit + route test
+- [x] M48.2 Web lib `web/src/lib/mindmap.ts`: dựng cây/Unlinked/chu trình, cạnh `related` vô hướng, tidy
+      layout + thu gọn, lọc giữ tổ tiên, `setFrontmatterList`, sinh note mới; test `web/tests/mindmap.test.ts`
+- [x] M48.3 Web view `MindMapView.tsx`: `mindmap://view` + `/mindmap` + ribbon + command palette, pan/zoom/Fit,
+      toolbar (thư mục, lọc, Hide done, Refresh, New issue), auto-refresh `wo-fs`
+- [x] M48.4 Thao tác trên node: tạo vấn đề/task/việc con, đổi trạng thái, nối/gỡ `related`, đổi `title`, xoá
+      (cả hậu duệ, vào thùng rác), bàn phím
+- [x] M48.5 Kiểm chứng: typecheck + `npm test` + Chromium headless end-to-end (đối chiếu file trên đĩa)
+
 ### Nhật ký tiến độ
+- 2026-12-15 (Phase 48 — M48.3–M48.5 xong, FR-25): `MINDMAP_PATH`/`openMindMap()`/route `/mindmap`, ribbon,
+  command palette "Open issue mind map"; `MindMapView.tsx` — thẻ HTML theo `layoutForest`, cạnh cây SVG
+  cong, cung `related` nét đứt, thu gọn ▸/▾, pan/zoom bằng CSS transform trên một wrapper (không re-render
+  mỗi frame), Fit khi mount + khi viewport đổi cỡ (đến khi người dùng tự pan/zoom), toolbar (thư mục, lọc,
+  Hide done, Refresh, New issue, thư mục vấn đề nhớ `localStorage`), auto-refresh `wo-fs`. Thao tác: tạo
+  vấn đề/task/việc con inline, checkbox + "Set status →", "Link related issue…" (picker qua
+  `themedPopupHost()`), "Unlink →" gỡ cả hai phía, đổi `title:` (không đổi tên file), xoá kèm hậu duệ vào
+  thùng rác, phím Enter/Tab/F2/Delete/Space. Thêm `readFrontmatterList()` để Link/Unlink tính trên nội dung
+  vừa đọc (CAS). Sửa trong lúc kiểm chứng: click đơn mở note bị double-click kích hoạt (trễ 250ms), picker
+  portal bị `setPointerCapture` của viewport nuốt click, toolbar tràn (`.tool-btn` cố định 28px).
+  `npm run typecheck` sạch; `npm test` server **183 PASS**, web **186 PASS**; `npm run build` OK. Chromium
+  headless trên bản sao `sample-vault` (server tạm cổng 18799): tạo vấn đề → task → việc con, nối related,
+  Fit, đổi trạng thái, đổi tên, xoá (vào `.trash`), reload `/mindmap` — **10/10 PASS**, 0 lỗi console;
+  ảnh chụp sáng/tối kiểm tra bằng mắt.
+- 2026-12-15 (Phase 48 — bắt đầu, FR-25): người dùng yêu cầu mind map xem liên hệ giữa các vấn đề, mỗi vấn
+  đề có danh sách việc cần làm, việc có việc con, tạo/sửa ngay trên view. Chốt với người dùng: mỗi mục một
+  note (`type: issue` / `type: task` + `issue:`/`parent:`), liên hệ qua `related:`, quan hệ cha→con (không
+  phải blocked-by), thao tác đủ tạo/đổi trạng thái/nối-gỡ/đổi tên/xoá. PRD 1.26 thêm FR-25.
 - 2026-12-15 (Phase 47 — hiệu năng Graph view, FR-24): baseline đo trên graph 406 node / 4.386 cạnh — mở
   `/graph` khung TB 31,2 ms, 85 long task tổng 5.542 ms, zoom TB 23,8 ms / 12 khung > 50 ms (SwiftShader).
   Đã làm: d3-force trong Web Worker (lực giữ nguyên; `Float32Array` transferable + generation id), cạnh

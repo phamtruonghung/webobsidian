@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { GRAPH_PATH, TASKS_PATH, useStore } from '../src/lib/store';
+import { GRAPH_PATH, TASKS_PATH, MINDMAP_PATH, useStore } from '../src/lib/store';
 import { initUrlSync, modeFromUrl, pathToUrl, urlToPath } from '../src/lib/urlsync';
 
 // pathToUrl/urlToPath are pure (initUrlSync is the only part that touches
@@ -10,12 +10,14 @@ test('pathToUrl', () => {
   assert.equal(pathToUrl(null), '/');
   assert.equal(pathToUrl(GRAPH_PATH), '/graph');
   assert.equal(pathToUrl(TASKS_PATH), '/tasks');
+  assert.equal(pathToUrl(MINDMAP_PATH), '/mindmap');
   assert.equal(pathToUrl('Wiki/My Note.md'), '/note/Wiki/My%20Note.md');
 });
 
 test('urlToPath', () => {
   assert.equal(urlToPath('/graph'), GRAPH_PATH);
   assert.equal(urlToPath('/tasks'), TASKS_PATH);
+  assert.equal(urlToPath('/mindmap'), MINDMAP_PATH);
   assert.equal(urlToPath('/note/Wiki/My%20Note.md'), 'Wiki/My Note.md');
   assert.equal(urlToPath('/'), null);
 });
