@@ -15,6 +15,7 @@ import {
   DEFAULT_LAYOUT_OPTS,
   addRelated,
   buildForest,
+  cardStatus,
   descendantPaths,
   newNoteContent,
   readFrontmatterList,
@@ -24,6 +25,7 @@ import {
   wikilinkFor,
   defaultIssueFolder,
   filterForest,
+  isCorner,
   layoutForest,
   relatedEdges,
   type MindNode,
@@ -112,7 +114,7 @@ const NodeCard = memo(function NodeCard({
   const style = { left: p.x, top: p.y, width: p.w, height: p.h };
   const hasKids = n.children.length > 0;
 
-  if (n.kind === 'root' || n.kind === 'unlinked') {
+  if (n.kind === 'root' || isCorner(n)) {
     return (
       <div
         className={`mindmap-card mindmap-card-virtual kind-${n.kind} ${selected ? 'is-selected' : ''}`}
@@ -123,7 +125,7 @@ const NodeCard = memo(function NodeCard({
         onClick={() => onSelect(n.id)}
       >
         <span className="mindmap-title mindmap-title-static">{n.title}</span>
-        {n.kind === 'unlinked' && <span className="mindmap-count">{n.children.length}</span>}
+        {isCorner(n) && <span className="mindmap-count">{n.children.length}</span>}
         {hasKids && (
           <button
             type="button"
@@ -148,13 +150,14 @@ const NodeCard = memo(function NodeCard({
   const showProgress = n.progress.total > 0;
   return (
     <div
-      className={`mindmap-card kind-${n.kind} ${selected ? 'is-selected' : ''} ${relatedHover ? 'is-related-hover' : ''} ${
+      className={`mindmap-card kind-${n.kind} status-${cardStatus(n) ?? 'unknown'} ${selected ? 'is-selected' : ''} ${relatedHover ? 'is-related-hover' : ''} ${
         sid === 'done' ? 'is-done' : ''
       }`}
       style={style}
       tabIndex={0}
       data-node-id={n.id}
       data-node-kind={n.kind}
+      data-status={cardStatus(n) ?? 'unknown'}
       data-path={n.id}
       onClick={() => onSelect(n.id)}
       onMouseEnter={() => onHover(n.id)}
@@ -885,6 +888,14 @@ export default function MindMapView() {
           Refresh
         </button>
         <span className="mindmap-spacer" />
+        <div className="mindmap-legend" data-testid="mindmap-legend" aria-label="Status legend">
+          {CANONICAL_STATUSES.map((c) => (
+            <span key={c.id} className="mindmap-legend-item" data-status={c.id}>
+              <span className={`mindmap-dot status-${c.id}`} />
+              {c.label}
+            </span>
+          ))}
+        </div>
         <input
           className="text-input mindmap-issue-folder"
           title="Folder for new issues"

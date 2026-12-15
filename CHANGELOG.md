@@ -7,6 +7,11 @@ changes. The format is loosely based on [Keep a Changelog](https://keepachangelo
 ## [Unreleased]
 
 ### Added
+- **Issue map shows every task, with status colours.** All tasks now appear on the map: under their
+  parent task, else under their issue, else in the **Tasks** group. Two virtual corner groups, **Issues**
+  and **Tasks** (not vault notes), are always shown with a count, can be collapsed and have no actions;
+  they replace "Unlinked". Each card is tinted by status (left border, soft background, dot; `waiting`
+  counts as blocked) and the toolbar has a Backlog / Doing / Blocked / Done legend.
 - **A status you pick, not a status you type.** On a task page the `status` was free text, so changing
   it meant spelling the id exactly — and a typo is not cosmetic: the board maps only
   `open / in-progress / blocked / done` plus a few aliases, so anything else becomes a column of its

@@ -2331,6 +2331,30 @@ audio.media-embed { display: block; width: min(100%, 480px); max-width: 100%; ma
 .mindmap-card.is-done .mindmap-title { text-decoration: line-through; color: var(--text-muted); }
 .mindmap-card-virtual { font-weight: 600; background: var(--background-modifier-hover); }
 .mindmap-card.kind-issue { font-weight: 500; }
+/* Whole-card status colour: left border + soft tint (same palette as .mindmap-dot). Declared before
+   the interaction states are re-stated below with higher specificity so they win. */
+.mindmap-card.status-open { --mm-status: #4b5563; }
+.mindmap-card.status-in-progress { --mm-status: var(--interactive-accent); }
+.mindmap-card.status-blocked { --mm-status: #b45309; }
+.mindmap-card.status-done { --mm-status: #15803d; }
+.mindmap-card.status-unknown { --mm-status: var(--text-accent); }
+:where(.theme-dark, .theme-ctp-mocha, .theme-ctp-macchiato, .theme-ctp-frappe) .mindmap-card.status-open { --mm-status: #94a3b8; }
+.mindmap-card[data-status] {
+  border-left: 4px solid var(--mm-status);
+  background: color-mix(in srgb, var(--mm-status) 12%, var(--background-secondary));
+}
+:where(.theme-dark, .theme-ctp-mocha, .theme-ctp-macchiato, .theme-ctp-frappe) .mindmap-card[data-status] {
+  background: color-mix(in srgb, var(--mm-status) 22%, var(--background-secondary));
+}
+.mindmap-card.status-done .mindmap-title { text-decoration: line-through; color: var(--text-muted); }
+.mindmap-card.status-unknown { outline: 1px dashed var(--mm-status); outline-offset: -3px; }
+/* hover / selected / related must still win over the tint (higher specificity than the rules above) */
+.mindmap-card[data-status]:hover, .mindmap-card[data-status]:focus-visible { border-color: var(--interactive-accent); border-left-color: var(--mm-status); }
+.mindmap-card[data-status].is-selected { border-color: var(--interactive-accent); border-left-color: var(--mm-status); box-shadow: 0 0 0 2px var(--interactive-accent); }
+.mindmap-card[data-status].is-related-hover { border-color: var(--interactive-accent); border-left-color: var(--mm-status); background: var(--background-modifier-hover); }
+:where(.theme-dark, .theme-ctp-mocha, .theme-ctp-macchiato, .theme-ctp-frappe) .mindmap-card[data-status].is-related-hover { background: var(--background-modifier-hover); }
+.mindmap-legend { display: inline-flex; align-items: center; gap: 10px; font-size: 11px; color: var(--text-muted); }
+.mindmap-legend-item { display: inline-flex; align-items: center; gap: 4px; }
 .mindmap-check { flex: none; margin: 0; cursor: pointer; }
 .mindmap-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: #6b7280; }
 .mindmap-dot.status-open { background: #4b5563; }

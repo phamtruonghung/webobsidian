@@ -5,9 +5,12 @@ import type { IssueRecord, TaskRecord } from '../src/lib/api';
 import {
   addRelated,
   buildForest,
+  cardStatus,
   defaultIssueFolder,
   descendantPaths,
   filterForest,
+  ISSUES_ID,
+  TASKS_ID,
   layoutForest,
   newNoteContent,
   readFrontmatterList,
@@ -71,8 +74,11 @@ test('buildForest: issue -> task -> subtask with progress', () => {
   ];
   const f = buildForest(issues, tasks);
   assert.equal(f.kind, 'root');
-  assert.deepEqual(f.children.map((c) => c.id), ['Issues/a.md']);
-  const a = f.children[0];
+  assert.deepEqual(f.children.map((c) => c.id), [ISSUES_ID, TASKS_ID]);
+  assert.deepEqual(f.children.map((c) => c.kind), ['issues', 'tasks']);
+  assert.deepEqual(f.children[0].children.map((c) => c.id), ['Issues/a.md']);
+  assert.equal(f.children[1].children.length, 0);
+  const a = f.children[0].children[0];
   assert.deepEqual(a.children.map((c) => c.id), ['T/t1.md', 'T/t2.md']);
   assert.deepEqual(find(f, 'T/t2.md')!.children.map((c) => c.id), ['T/s1.md', 'T/s2.md']);
   assert.deepEqual(a.progress, { done: 2, total: 4 });
@@ -91,25 +97,28 @@ test('buildForest: parent wins over issue (even a different one)', () => {
   assert.equal(find(f, 'Issues/b.md')!.children.length, 0);
 });
 
-test('buildForest: Unlinked group, excluded tasks, parent resolves to non-declaring task', () => {
+test('buildForest: every task is mapped; unresolved and free tasks land in the Tasks corner', () => {
   const issues = [issue('Issues/a.md')];
   const tasks = [
     task('T/broken.md', { issueRaw: '[[Nope]]' }),
     task('T/brokenparent.md', { parentRaw: '[[Nope]]' }),
-    task('T/free.md'), // declares nothing -> excluded
-    task('T/orphanchild.md', child('T/free.md')), // parent not on the map -> Unlinked
+    task('T/free.md'), // declares neither issue nor parent
+    task('T/orphanchild.md', child('T/free.md')), // resolves to a task -> child of free
+    task('T/linked.md', under('Issues/a.md')),
   ];
   const f = buildForest(issues, tasks);
-  const un = f.children.find((c) => c.kind === 'unlinked')!;
-  assert.equal(f.children[f.children.length - 1], un);
-  assert.deepEqual(un.children.map((c) => c.id), ['T/broken.md', 'T/brokenparent.md', 'T/orphanchild.md']);
-  assert.equal(find(f, 'T/free.md'), undefined);
-  assert.deepEqual(un.progress, { done: 0, total: 3 });
+  const tc = f.children.find((c) => c.kind === 'tasks')!;
+  assert.deepEqual(tc.children.map((c) => c.id), ['T/broken.md', 'T/brokenparent.md', 'T/free.md']);
+  assert.deepEqual(find(f, 'T/free.md')!.children.map((c) => c.id), ['T/orphanchild.md']);
+  assert.deepEqual(find(f, 'Issues/a.md')!.children.map((c) => c.id), ['T/linked.md']);
+  for (const t of tasks) assert.ok(find(f, t.path), t.path);
+  assert.deepEqual(tc.progress, { done: 0, total: 4 });
 });
 
-test('buildForest: no Unlinked node when nothing is unlinked', () => {
-  const f = buildForest([issue('Issues/a.md')], []);
-  assert.deepEqual(f.children.map((c) => c.kind), ['issue']);
+test('buildForest: both corners exist even when empty', () => {
+  const f = buildForest([], []);
+  assert.deepEqual(f.children.map((c) => c.kind), ['issues', 'tasks']);
+  assert.ok(f.children.every((c) => c.children.length === 0));
 });
 
 test('buildForest: parent cycle is cut at the closing edge and flagged', () => {
@@ -121,7 +130,7 @@ test('buildForest: parent cycle is cut at the closing edge and flagged', () => {
   ];
   const f = buildForest(issues, tasks);
   const count = (n: MindNode): number => 1 + n.children.reduce((s, c) => s + count(c), 0);
-  assert.equal(count(f), 1 + 1 + 3 + 1); // root + issue + 3 tasks + Unlinked
+  assert.equal(count(f), 1 + 2 + 1 + 3); // root + 2 corners + issue + 3 tasks
   const flagged = [...['T/a.md', 'T/b.md', 'T/self.md']].filter((id) => find(f, id)!.cycle);
   assert.deepEqual(flagged, ['T/b.md', 'T/self.md']);
   assert.deepEqual(find(f, 'Issues/a.md')!.children.map((c) => c.id), ['T/b.md']);
@@ -131,7 +140,7 @@ test('buildForest: parent cycle is cut at the closing edge and flagged', () => {
 test('buildForest: children ordered by title then path', () => {
   const issues = [issue('I/z.md', { title: 'Alpha' }), issue('I/y.md', { title: 'Alpha' }), issue('I/x.md', { title: 'Beta' })];
   const f = buildForest(issues, []);
-  assert.deepEqual(f.children.map((c) => c.id), ['I/y.md', 'I/z.md', 'I/x.md']);
+  assert.deepEqual(f.children[0].children.map((c) => c.id), ['I/y.md', 'I/z.md', 'I/x.md']);
 });
 
 test('relatedEdges: undirected, deduped, no self, both ends must exist', () => {
@@ -164,7 +173,9 @@ function sample() {
 test('layoutForest: columns by depth, one row per leaf, parent centred, no overlap', () => {
   const l = layoutForest(sample(), new Set(), OPTS);
   const by = new Map(l.nodes.map((n) => [n.id, n]));
-  assert.equal(by.get('__root__')!.x, 0);
+  assert.equal(by.get('__root__'), undefined); // hidden container is not laid out
+  assert.equal(by.get(ISSUES_ID)!.x, 0);
+  assert.equal(by.get(TASKS_ID)!.x, 0);
   assert.equal(by.get('I/a.md')!.x, 120);
   assert.equal(by.get('T/s1.md')!.x, 360);
   const leaves = ['T/t1.md', 'T/s1.md', 'T/s2.md', 'T/s3.md', 'T/u1.md'];
@@ -172,7 +183,8 @@ test('layoutForest: columns by depth, one row per leaf, parent centred, no overl
   assert.equal(by.get('T/t2.md')!.y, 80); // centre of s1..s3
   assert.equal(by.get('I/a.md')!.y, (0 + 80) / 2);
   const kids = ['I/a.md', 'I/b.md'].map((id) => by.get(id)!.y);
-  assert.equal(by.get('__root__')!.y, (kids[0] + kids[1]) / 2);
+  assert.equal(by.get(ISSUES_ID)!.y, (kids[0] + kids[1]) / 2);
+  assert.equal(by.get(TASKS_ID)!.y, 200); // empty corner is its own row
   for (let i = 0; i < l.nodes.length; i++) {
     for (let j = i + 1; j < l.nodes.length; j++) {
       const a = l.nodes[i];
@@ -181,8 +193,9 @@ test('layoutForest: columns by depth, one row per leaf, parent centred, no overl
       assert.equal(overlap, false, `${a.id} overlaps ${b.id}`);
     }
   }
-  assert.equal(l.edges.length, l.nodes.length - 1);
-  assert.deepEqual(l.bounds, { x: 0, y: 0, width: 3 * 120 + 100, height: 190 });
+  assert.equal(l.edges.length, l.nodes.length - 2); // no edges from the hidden root
+  assert.ok(!l.edges.some((e) => e.from === '__root__'));
+  assert.deepEqual(l.bounds, { x: 0, y: 0, width: 3 * 120 + 100, height: 230 });
 });
 
 test('layoutForest: collapsed node hides descendants and becomes a leaf row', () => {
@@ -198,14 +211,18 @@ test('layoutForest: collapsed node hides descendants and becomes a leaf row', ()
 test('filterForest: title match keeps ancestors and descendants of a match; progress unchanged', () => {
   const f = sample();
   const g = filterForest(f, { q: 'T2' });
-  assert.deepEqual(g.children.map((c) => c.id), ['I/a.md']);
-  assert.deepEqual(g.children[0].children.map((c) => c.id), ['T/t2.md']);
-  assert.equal(g.children[0].children[0].children.length, 3);
-  assert.deepEqual(g.children[0].progress, f.children[0].progress);
+  assert.deepEqual(g.children.map((c) => c.id), [ISSUES_ID, TASKS_ID]); // both corners always kept
+  const ga = g.children[0].children[0];
+  assert.equal(ga.id, 'I/a.md');
+  assert.deepEqual(ga.children.map((c) => c.id), ['T/t2.md']);
+  assert.equal(ga.children[0].children.length, 3);
+  assert.deepEqual(ga.progress, f.children[0].children[0].progress);
   const h = filterForest(f, { q: 's2' });
   assert.deepEqual(find(h, 'T/t2.md')!.children.map((c) => c.id), ['T/s2.md']);
   assert.equal(find(h, 'T/t1.md'), undefined);
-  assert.equal(filterForest(f, { q: 'zzz' }).children.length, 0);
+  const none = filterForest(f, { q: 'zzz' });
+  assert.deepEqual(none.children.map((c) => c.id), [ISSUES_ID, TASKS_ID]);
+  assert.ok(none.children.every((c) => c.children.length === 0));
   assert.equal(filterForest(f, { q: '  ' }), f);
 });
 
@@ -218,9 +235,11 @@ test('filterForest: hideDone drops done tasks with subtree, keeps issues and pro
   ];
   const f = buildForest(issues, tasks);
   const g = filterForest(f, { hideDone: true });
-  assert.deepEqual(g.children.map((c) => c.id), ['I/a.md', 'I/b.md']);
-  assert.deepEqual(g.children[0].children.map((c) => c.id), ['T/o.md']);
-  assert.deepEqual(g.children[0].progress, { done: 1, total: 3 });
+  assert.deepEqual(g.children.map((c) => c.id), [ISSUES_ID, TASKS_ID]);
+  assert.deepEqual(g.children[0].children.map((c) => c.id), ['I/a.md', 'I/b.md']);
+  const ga = g.children[0].children[0];
+  assert.deepEqual(ga.children.map((c) => c.id), ['T/o.md']);
+  assert.deepEqual(ga.progress, { done: 1, total: 3 });
 });
 
 const NOTE = '---\ntype: issue\ntitle: A\nrelated: ["[[x]]"]\nstatus: open\ntags:\n  - t\n---\n\nbody\n';
@@ -341,4 +360,20 @@ test('readFrontmatterList: block list, inline list, scalar, missing key, CRLF', 
   assert.deepEqual(readFrontmatterList('---\ntitle: A\n---\nrelated: x\n', 'related'), []);
   assert.deepEqual(readFrontmatterList('no frontmatter', 'related'), []);
   assert.deepEqual(readFrontmatterList(block.replace(/\n/g, '\r\n'), 'related'), ['[[Issues/B]]', '[[Issues/C]]']);
+});
+
+test('cardStatus: waiting task -> blocked, done -> done, issue status, unknown, corner none', () => {
+  const f = buildForest(
+    [issue('I/a.md', { statusRaw: 'doing' }), issue('I/b.md', { statusRaw: 'weird' })],
+    [
+      task('T/w.md', { statusRaw: 'waiting', status: 'waiting' }),
+      task('T/d.md', { statusRaw: 'done', status: 'done' }),
+    ],
+  );
+  const get = (id: string) => find(f, id)!;
+  assert.equal(cardStatus(get('T/w.md')), 'blocked');
+  assert.equal(cardStatus(get('T/d.md')), 'done');
+  assert.equal(cardStatus(get('I/a.md')), 'in-progress');
+  assert.equal(cardStatus(get('I/b.md')), 'unknown');
+  assert.equal(cardStatus(get(ISSUES_ID)), null);
 });
