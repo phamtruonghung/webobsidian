@@ -1093,8 +1093,8 @@ trên frontmatter — không DB, không sync, không dependency runtime mới.
     `parent` lẫn `issue` (của tổ tiên) để vẫn lọc được theo vấn đề trên board.
   - **Quy tắc dựng cây**: task có `parent` resolve được tới một task → con của task đó (ưu tiên hơn
     `issue`); không thì có `issue` resolve được tới một vấn đề → con trực tiếp của vấn đề; còn lại (link
-    không resolve được) → nhóm ảo **"Unlinked"** khi task đó *có* khai báo `issue`/`parent`. Task không
-    khai báo cả hai **không** hiện (mind map lấy vấn đề làm trung tâm; board vẫn có chúng). **Chu trình**
+    không resolve được, **hoặc** task không khai báo cả `issue` lẫn `parent`) → nhóm góc ảo **"Tasks"**
+    (FR-25.4b). **Mọi** task đều hiện trên mind map — không còn nhóm "Unlinked". **Chu trình**
     `parent` (A→B→A) bị cắt ở cạnh khép vòng, node đó gắn cờ ⚠ + tooltip "parent cycle" — không bao giờ
     lặp vô hạn. Task có `issue` khác vấn đề của cha → theo cha (cây là nguồn sự thật hiển thị).
   - **Liên hệ** `related` là **vô hướng**: A liệt kê B *hoặc* B liệt kê A đều là một cạnh A–B (khử trùng).
@@ -1125,7 +1125,9 @@ trên frontmatter — không DB, không sync, không dependency runtime mới.
   `waiting`→blocked); CSS tô viền trái + nền nhạt + chấm, hover/selected/related thắng màu nền; thẻ góc
   trung tính. Toolbar có legend (`data-testid="mindmap-legend"`) theo `CANONICAL_STATUSES`.
 - **FR-25.4 · Bố cục & hiển thị** (logic thuần `web/src/lib/mindmap.ts`, test không cần DOM):
-  - Cây **trái → phải**: node gốc ảo "Issues" ở giữa trái, mỗi vấn đề một nhánh, dưới đó cây task. Layout
+  - Cây **trái → phải**: một gốc chứa ẩn (`__root__`, không vẽ) có hai con là hai nhóm góc ảo ở cột trái
+    cùng (độ sâu 0), xếp chồng: **"Issues"** (`__issues__`, mỗi vấn đề một nhánh, dưới đó cây task) và
+    **"Tasks"** (`__tasks__`, các task không thuộc vấn đề nào, FR-25.4b). Layout
     "tidy tree" tự viết (mỗi lá một hàng, cha căn giữa các con; cột theo độ sâu) — **không** force layout,
     để vị trí ổn định giữa các lần refresh. Node thu gọn/mở rộng được (▸/▾, nhớ trong state component);
     vấn đề mặc định mở, task có con mặc định mở.
@@ -1170,8 +1172,10 @@ trên frontmatter — không DB, không sync, không dependency runtime mới.
 - **FR-25.6 · Kiểm thử**: unit test thuần server (`issueRecordFrom`, `related` scalar/list/khử trùng/bỏ
   self, `issue`/`parent` trong `taskRecordFrom`) + test route (`/api/issues` 401 không session, resolve
   link, `folder`; `/api/v1/issues` 401/403/200). Web (`web/tests/mindmap.test.ts`): dựng cây (issue →
-  task → subtask, `parent` ưu tiên `issue`, Unlinked, chu trình, cạnh `related` vô hướng khử trùng),
-  layout (không chồng node, cha căn giữa con, thu gọn ẩn hậu duệ), lọc giữ tổ tiên, `setFrontmatterList`
+  task → subtask, `parent` ưu tiên `issue`, mọi task đều được map, hai nhóm góc Issues + Tasks luôn có kể
+  cả khi rỗng, task link gãy/không khai báo vào nhóm Tasks, chu trình, cạnh `related` vô hướng khử trùng),
+  `cardStatus` (`waiting`→blocked, done, trạng thái vấn đề, unknown, góc không có trạng thái), layout
+  (không chồng node, cha căn giữa con, thu gọn ẩn hậu duệ), lọc/hide-done giữ cả hai góc và tổ tiên, `setFrontmatterList`
   (thêm/thay/xoá key, giữ CRLF/BOM/thân), sinh nội dung note mới. Kiểm chứng DOM bằng Chromium headless:
   tạo vấn đề → task → việc con, nối liên hệ, đổi trạng thái, đổi tên, xoá — đối chiếu nội dung file trên
   đĩa sau mỗi bước; reload `/mindmap` giữ view. `deploy/smoke.sh` thêm `GET /api/issues` không session → 401.
