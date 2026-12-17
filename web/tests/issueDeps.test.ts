@@ -101,3 +101,27 @@ test('addBlocker: unquoted [[a]] nested-array quirk keeps the link', async () =>
   const out = addBlocker('---\ntype: task\nblocked_by: [[a]]\n---\nbody\n', 'x/b.md', '2026-12-17');
   assert.match(out, /- "\[\[a\]\]"\n  - "\[\[x\/b\]\]"/);
 });
+
+test('removeBlocker keeps person links and prose in a mixed scalar', () => {
+  const c = note('title: t\nblocked_by: "[[phuong]] — the quotation; also needs [[Tasks/b]]"');
+  const r = removeBlocker(c, 'Tasks/b.md', T);
+  const items = readFrontmatterList(r, 'blocked_by');
+  assert.equal(items.length, 1);
+  assert.ok(items[0].includes('[[phuong]] — the quotation'));
+  assert.ok(!items[0].includes('Tasks/b'));
+});
+
+test('removeBlocker removes only the matching link inside a multi-link item', () => {
+  const c = note('title: t\nblocked_by:\n  - "[[Tasks/a]] and [[Tasks/b]]"');
+  const items = readFrontmatterList(removeBlocker(c, 'Tasks/b.md', T), 'blocked_by');
+  assert.equal(items.length, 1);
+  assert.ok(items[0].includes('[[Tasks/a]]'));
+  assert.ok(!items[0].includes('Tasks/b'));
+});
+
+test('removeBlocker leaves person items, drops link-only items', () => {
+  const c = note('title: t\nblocked_by:\n  - "[[phuong]]"\n  - "[[Tasks/b]]"');
+  assert.deepEqual(readFrontmatterList(removeBlocker(c, 'Tasks/b.md', T), 'blocked_by'), ['[[phuong]]']);
+  const only = note('title: t\nblocked_by:\n  - "[[Tasks/b]]"');
+  assert.deepEqual(readFrontmatterList(removeBlocker(only, 'Tasks/b.md', T), 'blocked_by'), []);
+});

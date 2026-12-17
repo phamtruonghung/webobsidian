@@ -32,12 +32,39 @@ export function addBlocker(content: string, blockerPath: string, today: string):
   return setFrontmatterList(content, 'blocked_by', [...cur, `[[${stripMd(blockerPath)}]]`], today);
 }
 
+/** Remove only the `[[…]]` occurrences that point at `path`; everything else stays. */
+function stripMatchingLinks(item: string, path: string): string {
+  return item.replace(/\[\[([^\]]*)\]\]/g, (m, inner: string) => {
+    const t = inner.split('|')[0].split('#')[0].trim();
+    return t && linkMatchesPath(t, path) ? '' : m;
+  });
+}
+
+/** Conservative cleanup after a link removal: collapse spaces, trim edge whitespace and `,` `;` `—` leftovers. */
+function tidy(s: string): string {
+  return s
+    .replace(/\s{2,}/g, ' ')
+    .trim()
+    .replace(/^(?:[\s,;]|—)+/, '')
+    .replace(/(?:[\s,;]|—)+$/, '');
+}
+
 export function removeBlocker(content: string, blockerPath: string, today: string): string {
   let out = content;
   for (const key of ['blocked_by', 'depends_on']) {
     const cur = readList(out, key);
-    const next = cur.filter((i) => !itemLinks(i, blockerPath));
-    if (next.length !== cur.length) out = setFrontmatterList(out, key, next, today);
+    let changed = false;
+    const next: string[] = [];
+    for (const i of cur) {
+      if (!itemLinks(i, blockerPath)) {
+        next.push(i);
+        continue;
+      }
+      changed = true;
+      const kept = tidy(stripMatchingLinks(i, blockerPath));
+      if (/[\p{L}\p{N}]|\[\[/u.test(kept)) next.push(kept);
+    }
+    if (changed) out = setFrontmatterList(out, key, next, today);
   }
   return out;
 }
