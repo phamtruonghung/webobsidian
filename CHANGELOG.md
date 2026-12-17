@@ -20,6 +20,13 @@ changes. The format is loosely based on [Keep a Changelog](https://keepachangelo
   badges. Use the actions menu and canvas pan/zoom instead.
 
 ### Added
+- **Issue map shows task/issue dependencies (`blocked_by`).** Frontmatter `blocked_by` (alias
+  `depends_on`, scalar or list, every wikilink inside a value is used, prose ignored) draws a directed
+  orange dashed edge with an arrowhead from blocker to blocked item. Blockers get an orange halo and a
+  `⛓ N` badge counting the not-done items they block transitively; dependency cycles are flagged with
+  a warning. New toolbar toggles `⛓ Phụ thuộc` and `Chỉ chuỗi phụ thuộc`, a collapsible "do first" panel
+  ranking the biggest blockers, a legend, and node-menu actions `Bị chặn bởi…` / `Gỡ chặn`. `/api/issues`
+  records gain `blockedByRaw` and `blockedBy` (resolved per request).
 - **`/api/issues` returns body wikilinks.** Each issue and task record gains `linksRaw` (wikilink
   targets in the note body, captured at index time) and `links` (resolved per request like `related`:
   deduplicated, self and unresolved links dropped).

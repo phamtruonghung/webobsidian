@@ -1,7 +1,11 @@
 # PRD — WebObsidian
 
 > Product Requirements Document
-> Phiên bản: 1.28 · Cập nhật: 2026-12-15 · Trạng thái: Draft
+> Phiên bản: 1.29 · Cập nhật: 2026-12-17 · Trạng thái: Draft
+> Changelog 1.29 (FR-25.7 — phụ thuộc giữa việc): frontmatter `blocked_by` (alias `depends_on`) → cạnh có hướng
+> blocker→bị chặn trên Issue map, điểm chặn bắc cầu (`blockScore`), cờ chu trình, quầng/huy hiệu `⛓ N`, panel
+> "Làm trước", toggle `⛓ Phụ thuộc`, menu `Bị chặn bởi…`/`Gỡ chặn`; `TaskRecord`/`IssueRecord` thêm `blockedByRaw`/
+> `blockedBy`. Bỏ non-goal "không dependency/blocked-by".
 > Changelog 1.28 (FR-25 — Issue map thành network force-directed): bố cục cây trái→phải (tidy tree) **được thay**
 > bằng **network force-directed** có giao diện/hành vi như Graph view (`/graph`): component mới
 > `IssueNetworkCanvas.tsx` tái dùng nguyên `graphSim.ts` + `graphSim.worker.ts` + `graphEdgeMesh.ts` + PixiJS
@@ -1206,8 +1210,32 @@ trên frontmatter — không DB, không sync, không dependency runtime mới.
   DOM bằng Chromium headless (v1.27, trên cây): tạo vấn đề → task → việc con, nối liên hệ, đổi trạng thái, đổi
   tên, xoá — đối chiếu nội dung file trên đĩa sau mỗi bước; reload `/mindmap` giữ view. `deploy/smoke.sh` thêm
   `GET /api/issues` không session → 401.
-- **Non-goals (v1)**: không kéo-thả để đổi cha/đổi vấn đề, không dependency/blocked-by giữa task (chỉ
-  cha–con), không lưu vị trí node tự do, không export ảnh, không realtime multi-user, không đổi tên file.
+- **FR-25.7 · Phụ thuộc giữa việc** (v1.29, `blocked_by`):
+  - **Dữ liệu**: frontmatter `blocked_by` (alias `depends_on`), scalar hoặc list (kể cả quirk YAML `[[a]]` không
+    quote → mảng lồng). Mỗi giá trị lấy **mọi** wikilink bên trong, phần văn xuôi bị bỏ qua (vd `"[[phuong]] — …"`).
+    `TaskRecord` và `IssueRecord` (cả twin web) thêm `blockedByRaw: string[]` (thô, lấy lúc index) và `blockedBy:
+    string[]` (resolve lúc trả request như `related`/`links`: khử trùng, bỏ chính nó, bỏ link không resolve). Bất kỳ
+    note nào cũng có thể là blocker.
+  - **Mô hình** (`web/src/lib/issueGraph.ts`): cạnh **có hướng** `depends` blocker→bị chặn (B có `blocked_by:
+    [[A]]` ⇒ A→B), tách khỏi các cạnh vô hướng; chỉ nối giữa hai node của đồ thị (người/note khác bị bỏ qua).
+    `blockScore` = số node **chưa xong** đạt được phía hạ lưu (bắc cầu, mỗi node đếm một lần); node đã xong có điểm 0
+    và không lan truyền; chu trình được phát hiện và gắn cờ `depCycle`, không bao giờ lặp vô hạn. `topBlockers`: điểm
+    giảm dần, rồi đang làm trước việc chưa xong khác, rồi theo tiêu đề. Bộ lọc giữ cạnh `depends` chỉ khi cả hai đầu còn
+    sống, điểm tính từ đồ thị đầy đủ. Nhãn: blocker được ưu tiên hiện.
+  - **Canvas**: cạnh `depends` cam `#e8590c` nét đứt, mũi tên ở đầu bị chặn, vẽ trên cạnh xám, tính là kề khi hover;
+    blocker có quầng sáng cam (lớn theo điểm, có chặn trên) + huy hiệu cam `⛓ N` luôn hiện khi node hiển thị (không
+    bị tỉa nhãn), ẩn khi zoom < 0.35 (`BADGE_MIN_ZOOM`); kích thước node + viền giữ nguyên; node trong chu trình hiện ⚠
+    + tooltip "dependency cycle".
+  - **UI**: toggle toolbar `⛓ Phụ thuộc` (mặc định BẬT, lưu localStorage) ẩn/hiện cạnh/quầng/huy hiệu/panel/legend;
+    toggle `Chỉ chuỗi phụ thuộc` (chỉ node ở đầu một cạnh depends); thống kê `· N phụ thuộc`; panel `🔥 Làm trước — đang
+    chặn nhiều việc nhất` góc trên phải, thu gọn được, top 5 (Xem thêm → 10), click = chọn + zoom + mở note; chân
+    panel giải thích "chặn N"; trạng thái rỗng có gợi ý; legend góc dưới trái. Menu node thêm `Bị chặn bởi…` (autocomplete
+    inline, nối `[[đường-dẫn-bỏ-.md]]` vào `blocked_by` qua CAS; giá trị scalar đổi thành list, giữ chuỗi gốc đứng
+    đầu) và `Gỡ chặn → <tiêu đề>` (chỉ bỏ đúng phần tử đó khỏi `blocked_by`/`depends_on`).
+  - **Kiểm thử**: `web/tests/issueDeps.test.ts` (parse, điểm, chu trình, topBlockers, lọc); server test
+    `routes/issues.test.ts` + `services/tasks.test.ts` cho `blockedBy`/`blockedByRaw`.
+- **Non-goals (v1)**: không kéo-thả để đổi cha/đổi vấn đề, (dependency/blocked-by giữa task: **đã làm ở v1.29**, xem
+  FR-25.7), không lưu vị trí node tự do, không export ảnh, không realtime multi-user, không đổi tên file.
 
 ## 4. Yêu cầu phi chức năng (NFR)
 - **Bảo mật**: password hash scrypt, JWT secret tự sinh, API key hash khi lưu, path traversal guard

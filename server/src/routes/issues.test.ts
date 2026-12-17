@@ -37,12 +37,12 @@ vi.mock('../services/git.js', () => ({ scheduleAutoCommitOnSave: vi.fn() }));
 const FILES: Record<string, string> = {
   'Issues/power.md': '---\ntype: issue\ntitle: Power\nrelated: ["[[Issues/network|net]]", "[[Issues/power]]", "[[Wiki/tasks/t1]]", "[[ghost]]"]\n---\nSee [[network]] and [[Issues/network]] and [[power]] and [[nobody]] and [[t1]].',
   'Issues/network.md': '---\ntype: issue\ntitle: Network\nrelated: "[[power]]"\n---\n',
-  'Other/misc.md': '---\ntype: issue\n---\n',
+  'Other/misc.md': '---\ntype: issue\nblocked_by: [[power]]\n---\n',
   'Issues/templates/issue.md': '---\ntype: issue\n---\n',
   'Wiki/tasks/t1.md': '---\ntype: task\nissue: "[[Issues/power|P]]"\n---\n',
   'Wiki/tasks/t2.md': '---\ntype: task\nissue: "[[Issues/power]]"\nparent: "[[t1]]"\n---\nDepends on [[t1]] [[t1]] [[t2]] [[ghost]] [[power]].',
   'Wiki/tasks/t3.md': '---\ntype: task\nissue: "[[missing]]"\n---\n',
-  'Wiki/tasks/t4.md': '---\ntype: task\n---\n',
+  'Wiki/tasks/t4.md': '---\ntype: task\nblocked_by: "[[t1]] — waiting (see [[ghost]])"\ndepends_on: ["[[t4]]", "[[Issues/power|P]]"]\n---\n',
 };
 
 let base: string;
@@ -95,6 +95,18 @@ afterAll(async () => {
 
 const auth = () => ({ Cookie: `${COOKIE_NAME}=${ownerToken}` });
 type Rec = { path: string; links?: string[]; linksRaw?: string[]; related?: string[]; issue?: string | null; parent?: string | null; issueRaw?: string | null };
+
+describe('GET /api/issues blocked_by', () => {
+  it('resolves blockedBy for tasks and issues', async () => {
+    const body = await (await fetch(`${base}/api/issues`, { headers: auth() })).json();
+    const t4 = body.tasks.find((x: Rec) => x.path === 'Wiki/tasks/t4.md');
+    expect(t4.blockedByRaw).toEqual(['[[t1]]', '[[ghost]]', '[[t4]]', '[[Issues/power|P]]']);
+    expect(t4.blockedBy).toEqual(['Wiki/tasks/t1.md', 'Issues/power.md']);
+    const misc = body.issues.find((x: Rec) => x.path === 'Other/misc.md');
+    expect(misc.blockedByRaw).toEqual(['[[power]]']);
+    expect(misc.blockedBy).toEqual(['Issues/power.md']);
+  });
+});
 
 describe('GET /api/issues', () => {
   it('401s without a session cookie', async () => {

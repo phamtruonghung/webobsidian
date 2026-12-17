@@ -23,6 +23,8 @@ export interface TaskRecord {
   parentRaw: string | null; // raw `parent:` link string, null when the key is absent/empty
   links: string[]; // body wikilinks resolved to vault paths, deduped, self dropped, unresolved dropped (request time)
   linksRaw: string[]; // body wikilink targets as written (parseNote(...).links)
+  blockedBy: string[]; // resolved vault paths of `blocked_by`/`depends_on` links, deduped, self/unresolved dropped (request time)
+  blockedByRaw: string[]; // every wikilink (`[[x|a]]`) found in `blocked_by`/`depends_on`, as written
 }
 
 /** Canonical statuses / columns, in board order. */
@@ -118,7 +120,52 @@ export function taskRecordFrom(rel: string, note: ParsedNote): TaskRecord | null
     parentRaw: rawLink(note.frontmatter?.parent),
     links: [],
     linksRaw: [...(note.links ?? [])],
+    blockedBy: [],
+    blockedByRaw: blockedByRawFrom(note.frontmatter),
   };
+}
+
+/** Every wikilink (as `[[...]]` text) found in frontmatter `blocked_by` and its
+ *  alias `depends_on`. Values may be scalars or lists; surrounding prose is
+ *  ignored. Unquoted `[[a]]` parses as nested `[['a']]` — entries inside a
+ *  nested array are bare targets and get re-wrapped. */
+export function blockedByRawFrom(fm: Record<string, unknown> | undefined | null): string[] {
+  const out: string[] = [];
+  const walk = (v: unknown, nested: boolean): void => {
+    if (Array.isArray(v)) {
+      for (const x of v) walk(x, true);
+      return;
+    }
+    if (v === null || v === undefined) return;
+    const s = String(v);
+    const found = s.match(/\[\[[^\]]*?\]\]/g);
+    if (found) {
+      for (const f of found) if (linkTarget(f) !== null) out.push(f);
+    } else if (nested && s.trim() !== '' && Array.isArray(v) === false && typeof v === 'string' && linkTarget(s) !== null) {
+      out.push(`[[${s.trim()}]]`);
+    }
+  };
+  // Top-level scalars/lists: only wikilinks count; strings inside a nested array are bare targets.
+  const top = (v: unknown): void => {
+    if (Array.isArray(v)) {
+      for (const x of v) {
+        if (Array.isArray(x)) walk(x, true);
+        else walk(x, false);
+      }
+    } else walk(v, false);
+  };
+  top(fm?.blocked_by);
+  top(fm?.depends_on);
+  return out;
+}
+
+/** Resolve raw links to vault paths: dedupe, drop self and unresolved. */
+export function resolveBlockedBy(
+  self: string,
+  raws: string[],
+  resolve: (target: string) => string | undefined,
+): string[] {
+  return resolveBodyLinks(self, raws, resolve);
 }
 
 /** Flatten a frontmatter link value to a raw string. gray-matter parses an
@@ -179,6 +226,7 @@ export function resolveTaskLinks(tasks: TaskRecord[], resolve: (target: string) 
     issue: resolveRawLink(t.issueRaw, resolve),
     parent: resolveRawLink(t.parentRaw, resolve),
     links: resolveBodyLinks(t.path, t.linksRaw, resolve),
+    blockedBy: resolveBlockedBy(t.path, t.blockedByRaw, resolve),
   }));
 }
 

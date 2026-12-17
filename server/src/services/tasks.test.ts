@@ -321,3 +321,36 @@ describe('issueRecordFrom (FR-25)', () => {
     expect(resolveIssues([a], (t) => map[t])[0].links).toEqual(['N/x.md', 'N/y.md']);
   });
 });
+
+describe('blocked_by / depends_on', () => {
+  const mkT = (fm: string) => taskRecordFrom('T/a.md', note('T/a.md', `---\ntype: task\n${fm}\n---\n`))!;
+  const mkI = (fm: string) => issueRecordFrom('I/a.md', note('I/a.md', `---\ntype: issue\n${fm}\n---\n`))!;
+  const map: Record<string, string> = { phuong: 'N/phuong.md', b: 'N/b.md', a: 'T/a.md', x: 'N/x.md' };
+  const cases: Array<[string, (fm: string) => { blockedByRaw: string[] }]> = [
+    ['task', mkT],
+    ['issue', mkI],
+  ];
+  for (const [name, mk] of cases) {
+    it(`${name}: scalar with prose, multiple links in one value`, () => {
+      expect(mk('blocked_by: "[[phuong]] — the quotation (see later)"').blockedByRaw).toEqual(['[[phuong]]']);
+      expect(mk('blocked_by: "[[phuong]] and [[b]]"').blockedByRaw).toEqual(['[[phuong]]', '[[b]]']);
+    });
+    it(`${name}: list, depends_on alias merged, nested-array quirk`, () => {
+      expect(mk('blocked_by: ["[[phuong]] note", "[[b]]"]').blockedByRaw).toEqual(['[[phuong]]', '[[b]]']);
+      expect(mk('blocked_by: "[[phuong]]"\ndepends_on: "[[b]]"').blockedByRaw).toEqual(['[[phuong]]', '[[b]]']);
+      expect(mk('blocked_by: [[phuong]]').blockedByRaw).toEqual(['[[phuong]]']);
+      expect(mk('depends_on: [[b]]').blockedByRaw).toEqual(['[[b]]']);
+      expect(mk('owner: x').blockedByRaw).toEqual([]);
+    });
+  }
+  it('resolves alias/heading, drops self/unresolved, dedupes (tasks)', () => {
+    const t = mkT('blocked_by: ["[[x|alias]]", "[[x#h]]", "[[a]]", "[[nope]]", "[[b]]"]');
+    expect(t.blockedBy).toEqual([]);
+    expect(resolveTaskLinks([t], (k) => map[k])[0].blockedBy).toEqual(['N/x.md', 'N/b.md']);
+  });
+  it('resolves alias/heading, drops self/unresolved, dedupes (issues)', () => {
+    const i = mkI('blocked_by: ["[[x|alias]]", "[[x#h]]"]\ndepends_on: ["[[a]]", "[[nope]]", "[[b]]", "[[b]]"]');
+    expect(i.blockedBy).toEqual([]);
+    expect(resolveIssues([i], (k) => ({ ...map, a: 'I/a.md' })[k])[0].blockedBy).toEqual(['N/x.md', 'N/b.md']);
+  });
+});
