@@ -4,7 +4,7 @@
 > Quy ước: `[ ]` chưa làm · `[~]` đang làm · `[x]` xong.
 > Cập nhật file này **mỗi khi** một mục thay đổi trạng thái.
 
-Cập nhật lần cuối: 2026-12-15 (Phase 48 — M48.7–M48.9: Issue map thành network force-directed như Graph view, server `links`/`linksRaw`, FR-25). Trước đó 2026-12-15 (Phase 48 — M48.6: mind map phủ mọi task, nhóm góc Issues/Tasks, màu trạng thái + legend, FR-25). Trước đó 2026-12-15 (Phase 48 — Issue mind map: vấn đề, việc cần làm, việc con, liên hệ `related` — FR-25, xong M48.1–M48.5). Trước đó 2026-12-15 (Phase 47 — hiệu năng Graph view: sim trong Web Worker, edge bằng Mesh buffer, declutter lưới, giữ vị trí khi lọc: FR-24, xong `[x]`). Trước đó 2026-11-05 (Phase 46 — template picker liệt kê mọi thư mục `templates` thay vì thư mục đầu tiên: FR-17, issue #64; sửa dòng "Checked:" của `templates-empty` render literal thẻ HTML, issue #66)
+Cập nhật lần cuối: 2026-12-17 (Phase 48 — M48.10: phụ thuộc `blocked_by` giữa việc trên Issue map, FR-25.7). Trước đó 2026-12-15 (Phase 48 — M48.7–M48.9: Issue map thành network force-directed như Graph view, server `links`/`linksRaw`, FR-25). Trước đó 2026-12-15 (Phase 48 — M48.6: mind map phủ mọi task, nhóm góc Issues/Tasks, màu trạng thái + legend, FR-25). Trước đó 2026-12-15 (Phase 48 — Issue mind map: vấn đề, việc cần làm, việc con, liên hệ `related` — FR-25, xong M48.1–M48.5). Trước đó 2026-12-15 (Phase 47 — hiệu năng Graph view: sim trong Web Worker, edge bằng Mesh buffer, declutter lưới, giữ vị trí khi lọc: FR-24, xong `[x]`). Trước đó 2026-11-05 (Phase 46 — template picker liệt kê mọi thư mục `templates` thay vì thư mục đầu tiên: FR-17, issue #64; sửa dòng "Checked:" của `templates-empty` render literal thẻ HTML, issue #66)
 
 ---
 
@@ -872,8 +872,16 @@ Cập nhật lần cuối: 2026-12-15 (Phase 48 — M48.7–M48.9: Issue map th�
       chọn + mở note, chuột phải/`⋯` mở menu thao tác, inline input overlay; thống kê "N issues · M tasks · E links";
       gỡ CSS `.mindmap-*` của cây; typecheck/test/build + kiểm chứng Chromium trên **vault fixture dựng tay**
       (15 vấn đề · 111 task · 113 cạnh); **chưa** chạy render trên dữ liệu thật LXC 107
+- [x] M48.10 Phụ thuộc giữa việc (FR-25.7): server `blockedByRaw`/`blockedBy` (`blocked_by`/`depends_on`); web
+      `blockedBy.ts` + `issueGraph.ts` (cạnh `depends` có hướng, `blockScore` bắc cầu, chu trình, `topBlockers`);
+      canvas (cạnh cam nét đứt + mũi tên, quầng, huy hiệu `⛓ N`, ⚠ chu trình); toolbar toggle, panel "Làm trước",
+      legend, menu `Bị chặn bởi…`/`Gỡ chặn`; test `web/tests/issueDeps.test.ts` + server tests
 
 ### Nhật ký tiến độ
+- 2026-12-17 (Phase 48 — M48.10, FR-25.7, xong): thêm phụ thuộc `blocked_by` (alias `depends_on`) cho Issue map:
+  cạnh có hướng blocker→bị chặn, điểm chặn bắc cầu (chỉ đếm việc chưa xong, phát hiện chu trình), quầng cam + huy
+  hiệu `⛓ N`, panel "Làm trước", toggle `⛓ Phụ thuộc`/`Chỉ chuỗi phụ thuộc`, menu `Bị chặn bởi…`/`Gỡ chặn` (ghi qua
+  CAS). Server `TaskRecord`/`IssueRecord` thêm `blockedByRaw`/`blockedBy`. PRD 1.29.
 - 2026-12-15 (Phase 48 — M48.7–M48.9, FR-25, xong): Issue map đổi từ tidy tree trái→phải sang network
   force-directed như Graph view. `IssueNetworkCanvas.tsx` tái dùng `graphSim` + worker + `graphEdgeMesh` + PixiJS
   (không sửa GraphView); mô hình thuần `issueGraph.ts` (node = mọi vấn đề + task, màu theo trạng thái, vấn đề là

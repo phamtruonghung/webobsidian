@@ -1,5 +1,5 @@
 import type { ParsedNote } from './markdown.js';
-import { isTemplatePath, normaliseStatus, scalarToField, linkTarget, rawLink, resolveBodyLinks } from './tasks.js';
+import { isTemplatePath, normaliseStatus, scalarToField, linkTarget, rawLink, resolveBodyLinks, blockedByRawFrom, resolveBlockedBy } from './tasks.js';
 
 /**
  * Issues (PRD FR-25) — pure logic over `type: issue` notes, no I/O.
@@ -15,6 +15,8 @@ export interface IssueRecord {
   relatedRaw: string[]; // raw link strings as written
   links: string[]; // body wikilinks resolved to vault paths, deduped, self dropped, unresolved dropped (request time)
   linksRaw: string[]; // body wikilink targets as written
+  blockedBy: string[]; // resolved vault paths of `blocked_by`/`depends_on` links (request time)
+  blockedByRaw: string[]; // wikilinks found in `blocked_by`/`depends_on`, as written
   tags: string[];
   created: string | null;
   updated: string | null;
@@ -43,6 +45,8 @@ export function issueRecordFrom(rel: string, note: ParsedNote): IssueRecord | nu
     relatedRaw,
     links: [],
     linksRaw: [...(note.links ?? [])],
+    blockedBy: [],
+    blockedByRaw: blockedByRawFrom(note.frontmatter),
     tags: note.tags,
     created: scalarToField(note.frontmatter?.created),
     updated: scalarToField(note.frontmatter?.updated),
@@ -62,6 +66,8 @@ export function resolveIssues(
       const p = t ? resolve(t) : undefined;
       if (p && p !== i.path && known.has(p)) seen.add(p);
     }
-    return { ...i, related: [...seen], links: resolveBodyLinks(i.path, i.linksRaw, resolve) };
+    return { ...i, related: [...seen], links: resolveBodyLinks(i.path, i.linksRaw, resolve),
+      blockedBy: resolveBlockedBy(i.path, i.blockedByRaw, resolve),
+    };
   });
 }

@@ -16,7 +16,7 @@ import {
 } from '../lib/graphSim';
 import { createEdgeLayer, type EdgeLayer } from '../lib/graphEdgeMesh';
 import { labelOrder, type GraphStatus, type IssueGraph } from '../lib/issueGraph';
-import type { Application, Container, Sprite, Text, Texture } from 'pixi.js';
+import type { Application, Container, Graphics, Sprite, Text, Texture } from 'pixi.js';
 
 export interface IssueNetworkCanvasProps {
   graph: IssueGraph;
@@ -24,10 +24,14 @@ export interface IssueNetworkCanvasProps {
   onNodeClick(id: string): void; // select + open (parent decides)
   onNodeContextMenu(id: string, clientX: number, clientY: number): void; // right-click / "⋯" button
   onBackgroundClick?(): void;
+  /** draw dependency (blocked-by) edges, blocker halos, ⛓ N badges and cycle marks. Default true. */
+  showDeps?: boolean;
 }
 export interface IssueNetworkCanvasHandle {
   /** node centre in client (viewport) coords, or null if unknown — for positioning DOM overlays */
   nodeClientPos(id: string): { x: number; y: number } | null;
+  /** centre the camera on a node and zoom to at least ~1.4 (clamped to the zoom limits), animated */
+  focusNode(id: string): void;
 }
 
 interface GNode {
@@ -36,6 +40,8 @@ interface GNode {
   title: string;
   statusId: GraphStatus;
   deg: number;
+  blockScore: number;
+  depCycle: boolean;
   i: number; // index in the worker simulation
   fade: number; // hover fade (1 → FADE_DIM)
   x?: number;
@@ -45,6 +51,7 @@ interface NodeSprite {
   box: Container; // positioned + √zoom-scaled; carries the alpha
   disc: Sprite;
   ring: Sprite;
+  halo?: Container; // blocker glow + outline, behind the disc
 }
 interface ColorSet {
   accent: number;
@@ -71,6 +78,11 @@ interface PixiCtx {
   edgeLayer: Container;
   nodeLayer: Container;
   labelLayer: Container;
+  depGfx: Graphics;
+  badgeLayer: Container;
+  badges: Map<GNode, { c: Container; score: number }>;
+  warns: Map<GNode, Text>;
+  glowTex: Texture;
   tex: Texture;
   ringTex: Texture;
   sprites: Map<GNode, NodeSprite>;
@@ -92,6 +104,10 @@ const DONE_ALPHA = 0.55;
 const SCALE_MIN = 1 / 128;
 const SCALE_MAX = 8;
 const FADE_DIM = 0.2;
+/** Blocker badges (⛓ N) and cycle marks are hidden below this zoom (device-scale, same unit as the label law). */
+export const BADGE_MIN_ZOOM = 0.35;
+const FOCUS_ZOOM = 1.4;
+const DEP_COLOR = 0xe8590c;
 const BTN = 22; // "⋯" button size (px)
 
 const forceParams = (s: GraphSettings): SimParams => ({
@@ -139,6 +155,9 @@ const IssueNetworkCanvas = forwardRef<IssueNetworkCanvasHandle, IssueNetworkCanv
     const nodesRef = useRef<GNode[]>([]);
     const byIdRef = useRef<Map<string, GNode>>(new Map());
     const adjRef = useRef<Map<GNode, Set<GNode>>>(new Map());
+    const depsRef = useRef<{ a: GNode; b: GNode }[]>([]);
+    const depAdjRef = useRef<Map<GNode, Set<GNode>>>(new Map());
+    const showDepsOn = () => pref.current.showDeps !== false;
     const graphRef = useRef<IssueGraph>(props.graph);
     const sigRef = useRef<string | null>(null);
     const graphVer = useRef(0);
@@ -269,9 +288,10 @@ const IssueNetworkCanvas = forwardRef<IssueNetworkCanvasHandle, IssueNetworkCanv
     const stepFade = (): boolean => {
       const h = hover.current;
       const nb = h ? adjRef.current.get(h) : null;
+      const dnb = h && showDepsOn() ? depAdjRef.current.get(h) : null;
       let moving = false;
       for (const n of nodesRef.current) {
-        const target = !h || n === h || nb?.has(n) ? 1 : FADE_DIM;
+        const target = !h || n === h || nb?.has(n) || dnb?.has(n) ? 1 : FADE_DIM;
         const f = n.fade;
         if (Math.abs(f - target) < 0.01) {
           if (f !== target) n.fade = target;
@@ -354,6 +374,180 @@ const IssueNetworkCanvas = forwardRef<IssueNetworkCanvasHandle, IssueNetworkCanv
         edgeColor: p.cols.edge,
         hlColor: p.cols.accentHover,
       });
+    };
+
+
+    // ---- dependency layer ---------------------------------------------------
+    const rebuildDeps = (g: IssueGraph) => {
+      const byId = byIdRef.current;
+      const out: { a: GNode; b: GNode }[] = [];
+      const adj = new Map<GNode, Set<GNode>>();
+      for (const d of g.deps ?? []) {
+        const a = byId.get(d.source);
+        const b = byId.get(d.target);
+        if (!a || !b) continue;
+        out.push({ a, b });
+        if (!adj.has(a)) adj.set(a, new Set());
+        if (!adj.has(b)) adj.set(b, new Set());
+        adj.get(a)!.add(b);
+        adj.get(b)!.add(a);
+      }
+      depsRef.current = out;
+      depAdjRef.current = adj;
+    };
+
+    // Dashed orange edges, arrowhead at the blocked end stopping at the disc edge. Redrawn every frame (few edges).
+    const drawDeps = () => {
+      const p = pixi.current;
+      if (!p) return;
+      const g = p.depGfx;
+      g.clear();
+      const deps = depsRef.current;
+      if (!showDepsOn() || !deps.length) return;
+      const s = sref.current;
+      const k = cam.current.k || 1;
+      const px = 1 / k; // world units per CSS pixel
+      const lw = 1.6 * px;
+      const dash = 6 * px;
+      const gap = 4 * px;
+      const ah = 9 * px;
+      const pairs = new Set(deps.map((d) => `${d.a.id}\u0000${d.b.id}`));
+      for (const { a, b } of deps) {
+        const ax = a.x ?? 0, ay = a.y ?? 0, bx = b.x ?? 0, by = b.y ?? 0;
+        const dx = bx - ax, dy = by - ay;
+        const len = Math.hypot(dx, dy);
+        if (len < 1e-6) continue;
+        const ux = dx / len, uy = dy / len;
+        const ra = screenRadius(a, s, k) * px + px;
+        const rb = screenRadius(b, s, k) * px + 2 * px;
+        const L = len - ra - rb;
+        if (L <= 2 * px) continue;
+        // Reciprocal pair (2-cycle): shift each edge to its own right-hand side so both dashed arrows stay visible.
+        const off = pairs.has(`${b.id}\u0000${a.id}`) ? 4 * px : 0;
+        const ox = -uy * off, oy = ux * off;
+        const sx = ax + ux * ra + ox, sy = ay + uy * ra + oy;
+        const ex = bx - ux * rb + ox, ey = by - uy * rb + oy;
+        const alpha = 0.95 * Math.min(a.fade, b.fade);
+        if (alpha < 0.03) continue;
+        const lineEnd = Math.max(0, L - ah * 0.8);
+        const step = Math.max(dash + gap, lineEnd / 400);
+        for (let t = 0; t < lineEnd; t += step) {
+          const t2 = Math.min(t + dash, lineEnd);
+          g.moveTo(sx + ux * t, sy + uy * t).lineTo(sx + ux * t2, sy + uy * t2);
+        }
+        g.stroke({ width: lw, color: DEP_COLOR, alpha });
+        const bxm = ex - ux * ah, bym = ey - uy * ah;
+        const hw = ah * 0.42;
+        g.poly([ex, ey, bxm - uy * hw, bym + ux * hw, bxm + uy * hw, bym - ux * hw]).fill({ color: DEP_COLOR, alpha });
+      }
+    };
+
+    // Create / refresh / drop halos, badges and ⚠ marks so they match each node's blockScore/depCycle.
+    const syncDecor = () => {
+      const p = pixi.current;
+      const M = mod.current;
+      if (!p || !M) return;
+      const { Sprite, Container, Text, Graphics } = M;
+      const on = showDepsOn();
+      for (const [n, sp] of p.sprites) {
+        const score = on ? n.blockScore : 0;
+        if (score > 0) {
+          const t = (Math.min(8, Math.max(1, score)) - 1) / 7;
+          if (!sp.halo) {
+            const c = new Container();
+            const glow = new Sprite(p.glowTex);
+            glow.anchor.set(0.5);
+            glow.tint = DEP_COLOR;
+            const outline = new Sprite(p.ringTex);
+            outline.anchor.set(0.5);
+            outline.tint = DEP_COLOR;
+            outline.alpha = 0.9;
+            outline.scale.set(1.04);
+            c.addChild(glow, outline);
+            sp.box.addChildAt(c, 0);
+            sp.halo = c;
+          }
+          const glow = sp.halo.children[0] as Sprite;
+          glow.width = glow.height = 2 * TEXR * (2.2 + 0.25 * Math.min(8, score));
+          glow.alpha = 0.35 + 0.2 * t;
+        } else if (sp.halo) {
+          sp.halo.destroy({ children: true });
+          sp.halo = undefined;
+        }
+        let b = p.badges.get(n);
+        if (b && b.score !== score) {
+          b.c.destroy({ children: true });
+          p.badges.delete(n);
+          b = undefined;
+        }
+        if (!b && score > 0) {
+          const c = new Container();
+          const t = new Text({
+            text: `⛓ ${score}`,
+            style: { fontFamily: LABEL_FONT, fontSize: 10, fontWeight: '700', fill: 0xffffff },
+            resolution: 2,
+          });
+          t.anchor.set(0, 0.5);
+          const H = 14;
+          const W = Math.ceil(t.width) + 10;
+          const bg = new Graphics().roundRect(0, -H, W, H, H / 2).fill(DEP_COLOR);
+          t.position.set(5, -H / 2);
+          c.addChild(bg, t);
+          p.badgeLayer.addChild(c);
+          p.badges.set(n, { c, score });
+        }
+        const cyc = on && n.depCycle;
+        const w = p.warns.get(n);
+        if (cyc && !w) {
+          const t = new Text({
+            text: '⚠',
+            style: { fontFamily: LABEL_FONT, fontSize: 13, fontWeight: '700', fill: DEP_COLOR },
+            resolution: 2,
+          });
+          t.anchor.set(1, 1);
+          p.badgeLayer.addChild(t);
+          p.warns.set(n, t);
+        } else if (!cyc && w) {
+          w.destroy();
+          p.warns.delete(n);
+        }
+      }
+    };
+    const destroyDecor = () => {
+      const p = pixi.current;
+      if (!p) return;
+      for (const b of p.badges.values()) b.c.destroy({ children: true });
+      for (const w of p.warns.values()) w.destroy();
+      p.badges.clear();
+      p.warns.clear();
+    };
+
+    // Badges / ⚠ live in screen-scaled containers (√zoom law), hidden when zoomed far out.
+    const updateBadges = () => {
+      const p = pixi.current;
+      const wrap = wrapRef.current;
+      if (!p || !wrap) return;
+      const s = sref.current;
+      const { x: cx, y: cy, k } = cam.current;
+      const show = showDepsOn() && devScale(k) >= BADGE_MIN_ZOOM;
+      const rs = renderScale(k);
+      const W = wrap.clientWidth;
+      const H = wrap.clientHeight;
+      const place = (n: GNode, o: Container | Text, dir: 1 | -1) => {
+        const sx = (n.x ?? 0) * k + cx;
+        const sy = (n.y ?? 0) * k + cy;
+        if (!show || sx < -80 || sx > W + 80 || sy < -80 || sy > H + 80) {
+          o.visible = false;
+          return;
+        }
+        const off = (screenRadius(n, s, k) * 0.62) / k;
+        o.visible = true;
+        o.alpha = n.fade;
+        o.scale.set(rs / k);
+        o.position.set((n.x ?? 0) + dir * off, (n.y ?? 0) - off);
+      };
+      for (const [n, b] of p.badges) place(n, b.c, 1);
+      for (const [n, w] of p.warns) place(n, w, -1);
     };
 
     // ---- labels -------------------------------------------------------------
@@ -560,6 +754,8 @@ const IssueNetworkCanvas = forwardRef<IssueNetworkCanvasHandle, IssueNetworkCanv
       }
       if (fading) applyNodeAlphas();
       fullDirty.current = false;
+      drawDeps();
+      updateBadges();
       updateLabels();
       updateButton();
       p.app.render();
@@ -616,6 +812,7 @@ const IssueNetworkCanvas = forwardRef<IssueNetworkCanvasHandle, IssueNetworkCanv
         p.sprites.clear();
         p.nodeLayer.removeChildren();
         destroyLabels();
+        destroyDecor();
         if (p.edges) {
           p.edges.layer.destroy();
           p.edges = null;
@@ -655,6 +852,7 @@ const IssueNetworkCanvas = forwardRef<IssueNetworkCanvasHandle, IssueNetworkCanv
           p.nodeLayer.addChild(box);
           p.sprites.set(n, { box, disc, ring });
         }
+        syncDecor();
         applyStyles();
         if (!camInit.current) {
           camInit.current = true;
@@ -693,7 +891,11 @@ const IssueNetworkCanvas = forwardRef<IssueNetworkCanvasHandle, IssueNetworkCanv
           if (n.title !== gn.title) retitled = true;
           n.title = gn.title;
           n.statusId = gn.statusId;
+          n.blockScore = gn.blockScore ?? 0;
+          n.depCycle = !!gn.depCycle;
         }
+        rebuildDeps(g);
+        syncDecor();
         graphVer.current++;
         if (retitled) destroyLabels();
         applyStyles();
@@ -713,6 +915,8 @@ const IssueNetworkCanvas = forwardRef<IssueNetworkCanvasHandle, IssueNetworkCanv
         title: n.title,
         statusId: n.statusId,
         deg: n.deg,
+        blockScore: n.blockScore ?? 0,
+        depCycle: !!n.depCycle,
         i,
         fade: 1,
       }));
@@ -736,6 +940,7 @@ const IssueNetworkCanvas = forwardRef<IssueNetworkCanvasHandle, IssueNetworkCanv
       nodesRef.current = nodeList;
       byIdRef.current = byId;
       adjRef.current = adj;
+      rebuildDeps(g);
 
       const wrap = wrapRef.current;
       const W = wrap?.clientWidth || 900;
@@ -780,6 +985,17 @@ const IssueNetworkCanvas = forwardRef<IssueNetworkCanvasHandle, IssueNetworkCanv
         const rect = canvas.getBoundingClientRect();
         const { x, y, k } = cam.current;
         return { x: rect.left + n.x * k + x, y: rect.top + n.y * k + y };
+      },
+      focusNode(id: string) {
+        const n = byIdRef.current.get(id);
+        if (!n || n.x == null || n.y == null) return;
+        zoomTarget.current = Math.min(
+          SCALE_MAX,
+          Math.max(SCALE_MIN, Math.max(devScale(cam.current.k), FOCUS_ZOOM)),
+        );
+        flyNode.current = { x: n.x, y: n.y };
+        userMoved.current = true;
+        scheduleRender(false);
       },
     }));
 
@@ -845,13 +1061,28 @@ const IssueNetworkCanvas = forwardRef<IssueNetworkCanvasHandle, IssueNetworkCanv
         const edgeLayer = new PIXI.Container();
         const nodeLayer = new PIXI.Container();
         const labelLayer = new PIXI.Container();
+        const depGfx = new PIXI.Graphics();
+        const badgeLayer = new PIXI.Container();
         world.addChild(edgeLayer);
+        world.addChild(depGfx);
         world.addChild(nodeLayer);
+        world.addChild(badgeLayer);
         app.stage.addChild(world);
         app.stage.addChild(labelLayer);
         const cg = new PIXI.Graphics().circle(0, 0, TEXR).fill(0xffffff);
         const tex = app.renderer.generateTexture({ target: cg, resolution: 2, antialias: true });
         cg.destroy();
+        const gc = document.createElement('canvas');
+        gc.width = gc.height = 128;
+        const gx = gc.getContext('2d')!;
+        const grad = gx.createRadialGradient(64, 64, 0, 64, 64, 64);
+        grad.addColorStop(0, 'rgba(255,255,255,1)');
+        grad.addColorStop(0.3, 'rgba(255,255,255,0.9)');
+        grad.addColorStop(0.6, 'rgba(255,255,255,0.4)');
+        grad.addColorStop(1, 'rgba(255,255,255,0)');
+        gx.fillStyle = grad;
+        gx.fillRect(0, 0, 128, 128);
+        const glowTex = PIXI.Texture.from(gc);
         const rg = new PIXI.Graphics().circle(0, 0, TEXR + 3).stroke({ width: 5, color: 0xffffff });
         const ringTex = app.renderer.generateTexture({ target: rg, resolution: 2, antialias: true });
         rg.destroy();
@@ -861,6 +1092,11 @@ const IssueNetworkCanvas = forwardRef<IssueNetworkCanvasHandle, IssueNetworkCanv
           edgeLayer,
           nodeLayer,
           labelLayer,
+          depGfx,
+          badgeLayer,
+          badges: new Map(),
+          warns: new Map(),
+          glowTex,
           tex,
           ringTex,
           sprites: new Map(),
@@ -878,6 +1114,7 @@ const IssueNetworkCanvas = forwardRef<IssueNetworkCanvasHandle, IssueNetworkCanv
         const p = pixi.current;
         if (p) {
           destroyLabels();
+          destroyDecor();
           p.edges?.layer.destroy();
           p.edges = null;
           p.app.destroy(true, { children: true, texture: true });
@@ -892,6 +1129,14 @@ const IssueNetworkCanvas = forwardRef<IssueNetworkCanvasHandle, IssueNetworkCanv
       syncGraph(props.graph);
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [props.graph]);
+
+    // dependency overlay toggled
+    useEffect(() => {
+      syncDecor();
+      if (canvasRef.current && !showDepsOn()) canvasRef.current.title = '';
+      scheduleRender(true);
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [props.showDeps]);
 
     // selection → ring + label + button
     useEffect(() => {
@@ -974,7 +1219,10 @@ const IssueNetworkCanvas = forwardRef<IssueNetworkCanvasHandle, IssueNetworkCanv
       if (n === hover.current) return;
       hover.current = n;
       edgesDirty.current = true;
-      if (canvasRef.current) canvasRef.current.style.cursor = n ? 'pointer' : 'grab';
+      if (canvasRef.current) {
+        canvasRef.current.style.cursor = n ? 'pointer' : 'grab';
+        canvasRef.current.title = n?.depCycle && showDepsOn() ? 'dependency cycle' : '';
+      }
       scheduleRender(false);
     };
 

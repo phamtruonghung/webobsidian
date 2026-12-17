@@ -16,10 +16,20 @@ import {
   wikilinkFor,
   defaultIssueFolder,
 } from '../lib/mindmap';
-import { buildIssueGraph, filterIssueGraph } from '../lib/issueGraph';
+import { buildIssueGraph, filterIssueGraph, topBlockers } from '../lib/issueGraph';
+import { addBlocker, removeBlocker } from '../lib/blockedBy';
 import IssueNetworkCanvas, { type IssueNetworkCanvasHandle } from './IssueNetworkCanvas';
 
 const ISSUE_FOLDER_KEY = 'wo.mindmap.issueFolder';
+const SHOW_DEPS_KEY = 'wo.mindmap.showDeps';
+
+function readShowDeps(): boolean {
+  try {
+    return localStorage.getItem(SHOW_DEPS_KEY) !== '0';
+  } catch {
+    return true;
+  }
+}
 
 function errorMessage(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
@@ -95,6 +105,80 @@ function InlineInput({
   );
 }
 
+interface BlockerCandidate {
+  path: string;
+  title: string;
+}
+
+function BlockerInput({
+  candidates,
+  style,
+  onPick,
+  onCancel,
+}: {
+  candidates: BlockerCandidate[];
+  style: React.CSSProperties;
+  onPick: (c: BlockerCandidate) => void;
+  onCancel: () => void;
+}) {
+  const [q, setQ] = useState('');
+  const [idx, setIdx] = useState(0);
+  const shown = useMemo(() => {
+    const needle = q.trim().toLowerCase();
+    return (needle ? candidates.filter((c) => c.title.toLowerCase().includes(needle)) : candidates).slice(0, 8);
+  }, [candidates, q]);
+  const active = Math.min(idx, Math.max(0, shown.length - 1));
+  return (
+    <div className="mindmap-blocker-box" style={style} data-testid="mindmap-blocker-box">
+      <input
+        className="text-input mindmap-inline mindmap-overlay-input"
+        autoFocus
+        placeholder="Bị chặn bởi…"
+        value={q}
+        data-testid="mindmap-blocker-input"
+        onChange={(e) => {
+          setQ(e.target.value);
+          setIdx(0);
+        }}
+        onClick={(e) => e.stopPropagation()}
+        onDoubleClick={(e) => e.stopPropagation()}
+        onKeyDown={(e) => {
+          e.stopPropagation();
+          if (e.key === 'Escape') onCancel();
+          else if (e.key === 'Enter') {
+            if (shown[active]) onPick(shown[active]);
+          } else if (e.key === 'ArrowDown') {
+            e.preventDefault();
+            setIdx(Math.min(active + 1, shown.length - 1));
+          } else if (e.key === 'ArrowUp') {
+            e.preventDefault();
+            setIdx(Math.max(active - 1, 0));
+          }
+        }}
+        onBlur={() => window.setTimeout(onCancel, 150)}
+      />
+      <div className="mindmap-blocker-list">
+        {shown.length === 0 && <div className="mindmap-picker-empty">Không có kết quả</div>}
+        {shown.map((c, i) => (
+          <button
+            key={c.path}
+            type="button"
+            className={`mindmap-picker-option${i === active ? ' active' : ''}`}
+            data-testid="mindmap-blocker-option"
+            data-path={c.path}
+            onMouseDown={(e) => {
+              e.preventDefault();
+              onPick(c);
+            }}
+          >
+            {c.title}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 function LinkPicker({
   candidates,
   onPick,
@@ -160,6 +244,11 @@ export default function MindMapView() {
   const [newIssueOpen, setNewIssueOpen] = useState(false);
   const [addingFor, setAddingFor] = useState<Overlay | null>(null);
   const [renaming, setRenaming] = useState<Overlay | null>(null);
+  const [blocking, setBlocking] = useState<Overlay | null>(null);
+  const [showDeps, setShowDeps] = useState(readShowDeps);
+  const [depsOnly, setDepsOnly] = useState(false);
+  const [panelOpen, setPanelOpen] = useState(true);
+  const [panelMore, setPanelMore] = useState(false);
   const [linkSource, setLinkSource] = useState<IssueRecord | null>(null);
 
   const [issues, setIssues] = useState<IssueRecord[]>([]);
@@ -223,8 +312,19 @@ export default function MindMapView() {
   }, [folder, refresh]);
 
   // ----- derived (memoised). The folder scope is already applied server-side to issues.
-  const fullGraph = useMemo(() => buildIssueGraph(issues, tasks), [issues, tasks]);
-  const graph = useMemo(() => filterIssueGraph(fullGraph, { q, hideDone }), [fullGraph, q, hideDone]);
+  const fullGraph = useMemo(
+    () =>
+      buildIssueGraph(
+        issues.map((i) => ({ ...i, blockedBy: i.blockedBy })),
+        tasks.map((t) => ({ ...t, blockedBy: t.blockedBy })),
+      ),
+    [issues, tasks],
+  );
+  const graph = useMemo(
+    () => filterIssueGraph(fullGraph, { q, hideDone, depsOnly: showDeps && depsOnly }),
+    [fullGraph, q, hideDone, showDeps, depsOnly],
+  );
+  const blockers = useMemo(() => topBlockers(graph, panelMore ? 10 : 5), [graph, panelMore]);
   const issueDefault = useMemo(() => defaultIssueFolder(issues), [issues]);
   const issueFolder = issueFolderPref ?? issueDefault;
 
@@ -386,6 +486,32 @@ export default function MindMapView() {
     [mutate, refresh],
   );
 
+  const blockNode = useCallback(
+    async (id: string, title: string, blocker: BlockerCandidate) => {
+      setBlocking(null);
+      await mutate(id, title, 'Block', (c) => addBlocker(c, blocker.path, todayISO()));
+      await refresh();
+    },
+    [mutate, refresh],
+  );
+
+  const unblockNode = useCallback(
+    async (id: string, title: string, blockerPath: string) => {
+      await mutate(id, title, 'Unblock', (c) => removeBlocker(c, blockerPath, todayISO()));
+      await refresh();
+    },
+    [mutate, refresh],
+  );
+
+  const startBlock = useCallback(
+    (id: string) => {
+      setAddingFor(null);
+      setRenaming(null);
+      setBlocking(anchorFor(id));
+    },
+    [anchorFor],
+  );
+
   const startAdd = useCallback(
     (id: string) => {
       setRenaming(null);
@@ -425,15 +551,25 @@ export default function MindMapView() {
         );
         for (const r of related) items.push({ label: `Unlink → ${r.title}`, onClick: () => void unlinkIssues(src, r) });
       }
+      items.push({ label: 'Bị chặn bởi…', onClick: () => startBlock(id) });
+      for (const bp of rec.record.blockedBy ?? []) {
+        const b = recordOf(bp);
+        if (b) items.push({ label: `Gỡ chặn → ${b.record.title}`, onClick: () => void unblockNode(id, title, bp) });
+      }
       items.push({ separator: true, label: '' });
       items.push({ label: 'Delete', danger: true, onClick: () => void deleteNode(id, title) });
       openMenu({ x, y, items });
     },
-    [recordOf, startAdd, startRename, setStatus, unlinkIssues, deleteNode],
+    [recordOf, startAdd, startRename, startBlock, setStatus, unlinkIssues, unblockNode, deleteNode],
   );
 
   const onNodeClick = useCallback((id: string) => {
     setSelectedId(id);
+    L.current.openFile(id);
+  }, []);
+  const onPanelPick = useCallback((id: string) => {
+    setSelectedId(id);
+    canvasRef.current?.focusNode(id);
     L.current.openFile(id);
   }, []);
   const onBackground = useCallback(() => setSelectedId(null), []);
@@ -457,6 +593,23 @@ export default function MindMapView() {
   const taskCount = graph.nodes.length - issueCount;
   const addingRec = addingFor ? recordOf(addingFor.id) : null;
   const renamingRec = renaming ? recordOf(renaming.id) : null;
+  const blockingRec = blocking ? recordOf(blocking.id) : null;
+  const blockerCandidates = useMemo<BlockerCandidate[]>(() => {
+    if (!blocking) return [];
+    const existing = new Set(recordOf(blocking.id)?.record.blockedBy ?? []);
+    return fullGraph.nodes
+      .filter((n) => n.id !== blocking.id && !existing.has(n.id))
+      .map((n) => ({ path: n.id, title: n.title }));
+  }, [blocking, fullGraph, recordOf]);
+  const toggleDeps = () => {
+    const v = !showDeps;
+    setShowDeps(v);
+    try {
+      localStorage.setItem(SHOW_DEPS_KEY, v ? '1' : '0');
+    } catch {
+      /* storage unavailable */
+    }
+  };
 
   return (
     <div className="mindmap-view" data-testid="mindmap-view">
@@ -482,11 +635,36 @@ export default function MindMapView() {
           <input type="checkbox" checked={hideDone} onChange={(e) => setHideDone(e.target.checked)} data-action="hide-done" />
           Hide done
         </label>
+        <button
+          type="button"
+          className={`tool-btn mindmap-dep-btn${showDeps ? ' on' : ''}`}
+          data-action="toggle-deps"
+          aria-pressed={showDeps}
+          onClick={toggleDeps}
+        >
+          ⛓ Phụ thuộc
+        </button>
+        <button
+          type="button"
+          className={`tool-btn mindmap-dep-btn${showDeps && depsOnly ? ' on' : ''}`}
+          data-action="deps-only"
+          aria-pressed={showDeps && depsOnly}
+          disabled={!showDeps}
+          onClick={() => setDepsOnly((v) => !v)}
+        >
+          Chỉ chuỗi phụ thuộc
+        </button>
         <button type="button" className="tool-btn" data-action="refresh" onClick={() => void refresh()} disabled={loading}>
           Refresh
         </button>
         <span className="mindmap-stats" data-testid="mindmap-stats">
           {issueCount} issues · {taskCount} tasks · {graph.edges.length} links
+          {showDeps && (
+            <>
+              {' · '}
+              <b className="mindmap-dep-count">{graph.deps.length} phụ thuộc</b>
+            </>
+          )}
         </span>
         <span className="mindmap-spacer" />
         <div className="mindmap-legend" data-testid="mindmap-legend" aria-label="Status legend">
@@ -525,6 +703,7 @@ export default function MindMapView() {
         <IssueNetworkCanvas
           ref={canvasRef}
           graph={graph}
+          showDeps={showDeps}
           selectedId={selectedId}
           onNodeClick={onNodeClick}
           onNodeContextMenu={showMenu}
@@ -559,6 +738,67 @@ export default function MindMapView() {
             }}
             onCancel={() => setRenaming(null)}
           />
+        )}
+
+        {blocking && blockingRec && (
+          <BlockerInput
+            candidates={blockerCandidates}
+            style={{ position: 'absolute', left: blocking.x, top: blocking.y + 14, width: 240, zIndex: 6 }}
+            onPick={(c) => void blockNode(blocking.id, blockingRec.record.title, c)}
+            onCancel={() => setBlocking(null)}
+          />
+        )}
+
+        {showDeps && (
+          <div className="mindmap-dep-panel" data-testid="mindmap-dep-panel">
+            <button type="button" className="mindmap-dep-head" onClick={() => setPanelOpen((v) => !v)} aria-expanded={panelOpen}>
+              <span>🔥 Làm trước — đang chặn nhiều việc nhất</span>
+              <span>{panelOpen ? '▾' : '▸'}</span>
+            </button>
+            {panelOpen &&
+              (blockers.length === 0 ? (
+                <div className="mindmap-dep-empty">
+                  Chưa có phụ thuộc — thêm blocked_by: "[[…]]" vào frontmatter hoặc dùng menu node → Bị chặn bởi…
+                </div>
+              ) : (
+                <>
+                  <ul className="mindmap-dep-list">
+                    {blockers.map((n, i) => (
+                      <li key={n.id}>
+                        <button
+                          type="button"
+                          className={`mindmap-dep-row${i === 0 ? ' first' : ''}`}
+                          data-testid="mindmap-dep-row"
+                          data-path={n.id}
+                          onClick={() => onPanelPick(n.id)}
+                        >
+                          <span className="mindmap-dep-rank">{i + 1}</span>
+                          <span className={`mindmap-dot status-${n.statusId}`} />
+                          <span className="mindmap-dep-title">{n.title}</span>
+                          <span className="mindmap-dep-score">chặn {n.blockScore}</span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                  {(panelMore || topBlockers(graph, 6).length > 5) && (
+                    <button type="button" className="mindmap-dep-more" onClick={() => setPanelMore((v) => !v)}>
+                      {panelMore ? 'Thu gọn' : 'Xem thêm'}
+                    </button>
+                  )}
+                  <div className="mindmap-dep-foot">
+                    "chặn N" = số việc chưa xong đang phải chờ nó (tính cả gián tiếp). Bấm để chọn & zoom tới node.
+                  </div>
+                </>
+              ))}
+          </div>
+        )}
+
+        {showDeps && (
+          <div className="mindmap-dep-key" data-testid="mindmap-dep-key">
+            <span className="mindmap-dep-key-arrow">--▶</span> A ▶ B: <b>B phải chờ A</b> (B có <code>blocked_by: [[A]]</code>)
+            <br />
+            <span className="mindmap-dep-key-arrow">◎ quầng cam + ⛓ N</span>: độ nổi bật = số việc đang bị chặn (cỡ node giữ nguyên nghĩa cũ)
+          </div>
         )}
 
         {loading && !loaded && <div className="mindmap-overlay">Loading…</div>}
