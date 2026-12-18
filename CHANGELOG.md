@@ -101,6 +101,12 @@ changes. The format is loosely based on [Keep a Changelog](https://keepachangelo
   before the first frame, so the opening second performs no main-thread long task.
 
 ### Fixed
+- **Graph view and Issue map recover from a lost GPU context instead of staying blank.** Reported as the map
+  "jittering then going empty"; we could not reproduce it on an Intel GPU, so this is a defensive fix, unconfirmed
+  on the reporter's GPU. A shared `pixiHost` helper now handles `webglcontextlost`/`restored` (textures and scene
+  are rebuilt on restore; with no restore within 3 s the renderer is rebuilt on a fresh canvas, at most twice, then
+  a "Graph renderer lost the GPU - reload to retry" message is shown), releases the GL context on unmount, drops
+  NaN/Infinity from the camera and edge buffers, clamps the render resolution to 2x and caps the edge mesh size.
 - **The template picker's "Checked:" line prints folder names, not HTML.** When two or more `templates`
   folders exist and none of them holds a `.md`, the `templates-empty` message built its folder list by
   joining on `'</code>, <code>'` — an ordinary string child in JSX, so React escaped it and the line read

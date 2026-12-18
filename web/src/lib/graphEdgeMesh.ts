@@ -3,6 +3,10 @@ import { arrowIndices, edgeIndices, edgeStyle, fillArrows, fillEdgeQuads } from 
 
 type Pixi = typeof import('pixi.js');
 
+/** Hard cap on drawn edges per scene; the rest are dropped (with a one-time warning). */
+export const MAX_EDGES = 200_000;
+let warnedCap = false;
+
 /** Alpha multiplier for base edges while a node is hovered. */
 const HOVER_DIM = 0.2;
 
@@ -30,10 +34,17 @@ export interface EdgeLayer {
   highlight: PixiMesh;
   arrows: PixiMesh;
   update(opts: EdgeLayerUpdate): void;
+  /** Re-upload every buffer (after a GPU context restore). */
+  markDirty(): void;
   destroy(): void;
 }
 
-export function createEdgeLayer(PIXI: Pixi, edgeCount: number): EdgeLayer {
+export function createEdgeLayer(PIXI: Pixi, requestedEdgeCount: number): EdgeLayer {
+  const edgeCount = Math.min(requestedEdgeCount, MAX_EDGES);
+  if (requestedEdgeCount > MAX_EDGES && !warnedCap) {
+    warnedCap = true;
+    console.warn(`[graph] ${requestedEdgeCount} edges exceeds ${MAX_EDGES}; extra edges are not drawn`);
+  }
   const quadIdx = edgeIndices(edgeCount);
   const arrowIdx = arrowIndices(edgeCount);
   const basePos = new Float32Array(edgeCount * 8);
@@ -42,11 +53,12 @@ export function createEdgeLayer(PIXI: Pixi, edgeCount: number): EdgeLayer {
   const mask = new Uint8Array(edgeCount);
   const hlMask = new Uint8Array(edgeCount);
 
-  const make = (positions: Float32Array, indices: Uint32Array): PixiMesh => {
+  const make = (positions: Float32Array, indices: Uint16Array | Uint32Array): PixiMesh => {
     const geometry = new PIXI.MeshGeometry({
       positions,
       uvs: new Float32Array(positions.length),
-      indices,
+      // Pixi's GlGeometrySystem picks UNSIGNED_SHORT/INT from BYTES_PER_ELEMENT; its typings only list Uint32Array.
+      indices: indices as Uint32Array,
     });
     // Large, per-frame-updated buffers: never let Pixi's batcher copy them.
     geometry.batchMode = 'no-batch';
@@ -68,18 +80,20 @@ export function createEdgeLayer(PIXI: Pixi, edgeCount: number): EdgeLayer {
       base.visible = highlight.visible = arrows.visible = false;
       return;
     }
+    const src = o.src.length > edgeCount ? o.src.subarray(0, edgeCount) : o.src;
+    const tgt = o.tgt.length > edgeCount ? o.tgt.subarray(0, edgeCount) : o.tgt;
     const st = edgeStyle(o.linkThickness, o.k, o.dpr);
     const h = o.hovered;
     const hasHover = h >= 0;
     let hasHl = false;
     for (let e = 0; e < edgeCount; e++) {
-      const touches = hasHover && (o.src[e] === h || o.tgt[e] === h);
+      const touches = hasHover && (src[e] === h || tgt[e] === h);
       mask[e] = touches ? 0 : 1;
       hlMask[e] = touches ? 1 : 0;
       if (touches) hasHl = true;
     }
 
-    fillEdgeQuads(basePos, o.xs, o.ys, o.src, o.tgt, st.halfWidth, mask);
+    fillEdgeQuads(basePos, o.xs, o.ys, src, tgt, st.halfWidth, mask);
     touch(base, basePos);
     base.tint = o.edgeColor;
     base.alpha = st.baseAlpha * (hasHover ? HOVER_DIM : 1);
@@ -87,7 +101,7 @@ export function createEdgeLayer(PIXI: Pixi, edgeCount: number): EdgeLayer {
 
     highlight.visible = hasHl;
     if (hasHl) {
-      fillEdgeQuads(hlPos, o.xs, o.ys, o.src, o.tgt, st.halfWidth, hlMask);
+      fillEdgeQuads(hlPos, o.xs, o.ys, src, tgt, st.halfWidth, hlMask);
       touch(highlight, hlPos);
       highlight.tint = o.hlColor;
       highlight.alpha = 0.9;
@@ -96,11 +110,18 @@ export function createEdgeLayer(PIXI: Pixi, edgeCount: number): EdgeLayer {
     const showArrows = o.arrows && st.arrowAlpha > 0.001;
     arrows.visible = showArrows;
     if (showArrows) {
-      fillArrows(arrowPos, o.xs, o.ys, o.src, o.tgt, st.arrowSize, o.radiusOf);
+      fillArrows(arrowPos, o.xs, o.ys, src, tgt, st.arrowSize, o.radiusOf);
       touch(arrows, arrowPos);
       arrows.tint = o.edgeColor;
       arrows.alpha = st.arrowAlpha;
     }
+  };
+
+  const markDirty = (): void => {
+    touch(base, basePos);
+    touch(highlight, hlPos);
+    touch(arrows, arrowPos);
+    for (const m of [base, highlight, arrows]) m.geometry.indexBuffer.update?.();
   };
 
   const destroy = (): void => {
@@ -112,5 +133,5 @@ export function createEdgeLayer(PIXI: Pixi, edgeCount: number): EdgeLayer {
     }
   };
 
-  return { base, highlight, arrows, update, destroy };
+  return { base, highlight, arrows, update, markDirty, destroy };
 }

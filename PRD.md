@@ -1,7 +1,11 @@
 # PRD — WebObsidian
 
 > Product Requirements Document
-> Phiên bản: 1.29 · Cập nhật: 2026-12-17 · Trạng thái: Draft
+> Phiên bản: 1.30 · Cập nhật: 2026-12-18 · Trạng thái: Draft
+> Changelog 1.30 (FR-24.6 / FR-25.8 — renderer Graph view & Issue map bền hơn khi GPU/DPR bất thường): helper dùng chung
+> `web/src/lib/pixiHost.ts`; phục hồi mất WebGL context (có giới hạn dựng lại + thông báo), nhả context khi unmount,
+> lọc NaN/Inf cho camera và buffer cạnh, `resolution` chặn ≤ 2, mesh cạnh có trần `MAX_EDGES`. Lý do: báo cáo "map
+> giật rồi trống" trên GPU của chủ repo — **không tái hiện được** trên GPU Intel của ta; đây là sửa phòng thủ, chưa xác nhận trên GPU của họ.
 > Changelog 1.29 (FR-25.7 — phụ thuộc giữa việc): frontmatter `blocked_by` (alias `depends_on`) → cạnh có hướng
 > blocker→bị chặn trên Issue map, điểm chặn bắc cầu (`blockScore`), cờ chu trình, quầng/huy hiệu `⛓ N`, panel
 > "Làm trước", toggle `⛓ Phụ thuộc`, menu `Bị chặn bởi…`/`Gỡ chặn`; `TaskRecord`/`IssueRecord` thêm `blockedByRaw`/
@@ -1091,6 +1095,24 @@ trung bình 26 ms với 11 khung > 50 ms.
   > 100 ms sau giây đầu tiên. `npm run typecheck` và `npm test` sạch; layout và cái được hiển thị/lọc
   không đổi so với trước.
 
+- **FR-24.6 · Renderer bền khi GPU/DPR bất thường** (v1.30, dùng chung `GraphView.tsx` và `IssueNetworkCanvas.tsx` qua
+  `web/src/lib/pixiHost.ts`, test `web/tests/pixiHost.test.ts`; không đổi layout/hành vi bình thường):
+  - **Mất WebGL context**: lắng nghe `webglcontextlost` (gọi `preventDefault`) / `webglcontextrestored`. Khi restore
+    trong 3 s: sinh lại các texture node (`generateTexture`), dựng lại scene và `scheduleRender`. Nếu **không** restore
+    trong 3 s: huỷ app Pixi và dựng lại trên **canvas mới** (key mới), tối đa **2 lần**; sau đó hiện thông báo ngay
+    trong view "Graph renderer lost the GPU — reload to retry" thay vì để view trống mãi.
+  - **Nhả context khi unmount**: mỗi lần unmount/dựng lại đều huỷ app + giải phóng GL context (không rò context khi
+    chuyển graph ⇄ mindmap nhiều lần).
+  - **Lọc NaN/Inf**: camera (`x`,`y`,`k`) đi qua `applyCamera`/`sanitizeCamera` trong `doRender` (giá trị không hữu hạn
+    → giữ camera trước, `k` kẹp trong [SCALE_MIN, SCALE_MAX]); `fillEdgeQuads`/`fillArrows` bỏ qua cạnh có toạ độ không
+    hữu hạn (quad suy biến) — không đẩy NaN lên GPU.
+  - **Độ phân giải**: `resolution = min(devicePixelRatio, 2)`; camera tính DPR từ `app.renderer.resolution` (không từ
+    `devicePixelRatio` sống) nên không lệch khi zoom trình duyệt/đổi màn hình.
+  - **Mesh cạnh có trần**: `MAX_EDGES = 200 000` cạnh (vượt thì cắt + cảnh báo một lần); index dùng `Uint16Array` khi
+    số đỉnh vừa 65 536, ngược lại `Uint32Array`.
+  - **Tiêu chí**: ép `loseContext()` không restore → sau ~4 s view tự vẽ lại (non-bg > 0); lặp 3 lần → sau 2 lần dựng
+    lại hiện thông báo; điều hướng graph ⇄ mindmap ×5 không rò context sống; số đo khung/pixel trên GPU thật không xấu đi.
+
 ### FR-25 · Issue mind map — vấn đề, việc cần làm, việc con và liên hệ giữa các vấn đề
 Mục tiêu: nhìn **mối liên hệ giữa các vấn đề** và **cây việc cần làm** của từng vấn đề trên một mind map, và
 thao tác (tạo/sửa/xoá) ngay tại đó. Giống FR-15: markdown là nguồn sự thật, mind map chỉ là **view + editor**
@@ -1234,6 +1256,8 @@ trên frontmatter — không DB, không sync, không dependency runtime mới.
     đầu) và `Gỡ chặn → <tiêu đề>` (chỉ bỏ đúng phần tử đó khỏi `blocked_by`/`depends_on`).
   - **Kiểm thử**: `web/tests/issueDeps.test.ts` (parse, điểm, chu trình, topBlockers, lọc); server test
     `routes/issues.test.ts` + `services/tasks.test.ts` cho `blockedBy`/`blockedByRaw`.
+- **FR-25.8 · Renderer bền** (v1.30): `IssueNetworkCanvas.tsx` dùng cùng helper `pixiHost.ts` như Graph view — xem
+  **FR-24.6** (phục hồi mất context + dựng lại có giới hạn + thông báo, nhả context khi unmount, lọc NaN/Inf, `resolution` ≤ 2, `MAX_EDGES`).
 - **Non-goals (v1)**: không kéo-thả để đổi cha/đổi vấn đề, (dependency/blocked-by giữa task: **đã làm ở v1.29**, xem
   FR-25.7), không lưu vị trí node tự do, không export ảnh, không realtime multi-user, không đổi tên file.
 

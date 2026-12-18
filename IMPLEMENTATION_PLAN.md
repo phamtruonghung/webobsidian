@@ -4,7 +4,7 @@
 > Quy ước: `[ ]` chưa làm · `[~]` đang làm · `[x]` xong.
 > Cập nhật file này **mỗi khi** một mục thay đổi trạng thái.
 
-Cập nhật lần cuối: 2026-12-17 (Phase 48 — M48.10: phụ thuộc `blocked_by` giữa việc trên Issue map, FR-25.7). Trước đó 2026-12-15 (Phase 48 — M48.7–M48.9: Issue map thành network force-directed như Graph view, server `links`/`linksRaw`, FR-25). Trước đó 2026-12-15 (Phase 48 — M48.6: mind map phủ mọi task, nhóm góc Issues/Tasks, màu trạng thái + legend, FR-25). Trước đó 2026-12-15 (Phase 48 — Issue mind map: vấn đề, việc cần làm, việc con, liên hệ `related` — FR-25, xong M48.1–M48.5). Trước đó 2026-12-15 (Phase 47 — hiệu năng Graph view: sim trong Web Worker, edge bằng Mesh buffer, declutter lưới, giữ vị trí khi lọc: FR-24, xong `[x]`). Trước đó 2026-11-05 (Phase 46 — template picker liệt kê mọi thư mục `templates` thay vì thư mục đầu tiên: FR-17, issue #64; sửa dòng "Checked:" của `templates-empty` render literal thẻ HTML, issue #66)
+Cập nhật lần cuối: 2026-12-18 (Phase 48 — M48.11: renderer Graph view/Issue map bền khi mất WebGL context/DPR bất thường, FR-24.6/FR-25.8). Trước đó 2026-12-17 (Phase 48 — M48.10: phụ thuộc `blocked_by` giữa việc trên Issue map, FR-25.7). Trước đó 2026-12-15 (Phase 48 — M48.7–M48.9: Issue map thành network force-directed như Graph view, server `links`/`linksRaw`, FR-25). Trước đó 2026-12-15 (Phase 48 — M48.6: mind map phủ mọi task, nhóm góc Issues/Tasks, màu trạng thái + legend, FR-25). Trước đó 2026-12-15 (Phase 48 — Issue mind map: vấn đề, việc cần làm, việc con, liên hệ `related` — FR-25, xong M48.1–M48.5). Trước đó 2026-12-15 (Phase 47 — hiệu năng Graph view: sim trong Web Worker, edge bằng Mesh buffer, declutter lưới, giữ vị trí khi lọc: FR-24, xong `[x]`). Trước đó 2026-11-05 (Phase 46 — template picker liệt kê mọi thư mục `templates` thay vì thư mục đầu tiên: FR-17, issue #64; sửa dòng "Checked:" của `templates-empty` render literal thẻ HTML, issue #66)
 
 ---
 
@@ -876,8 +876,19 @@ Cập nhật lần cuối: 2026-12-17 (Phase 48 — M48.10: phụ thuộc `block
       `blockedBy.ts` + `issueGraph.ts` (cạnh `depends` có hướng, `blockScore` bắc cầu, chu trình, `topBlockers`);
       canvas (cạnh cam nét đứt + mũi tên, quầng, huy hiệu `⛓ N`, ⚠ chu trình); toolbar toggle, panel "Làm trước",
       legend, menu `Bị chặn bởi…`/`Gỡ chặn`; test `web/tests/issueDeps.test.ts` + server tests
+- [x] M48.11 Renderer bền (FR-24.6/FR-25.8): `web/src/lib/pixiHost.ts` dùng chung cho `GraphView` + `IssueNetworkCanvas` —
+      phục hồi `webglcontextlost/restored` (restore → sinh lại texture + dựng scene; không restore 3 s → dựng lại app
+      trên canvas mới ≤ 2 lần rồi hiện thông báo), nhả context khi unmount, lọc NaN/Inf camera + `fillEdgeQuads`/
+      `fillArrows`, `resolution` ≤ 2, `MAX_EDGES`, index Uint16 khi vừa; test `web/tests/pixiHost.test.ts`,
+      `graphEdges.test.ts`; đã đo before/after + ép mất context trên Chromium GPU (xem scratch EVIDENCE); **chưa xác
+      nhận trên GPU của chủ repo** (không tái hiện được lỗi gốc)
 
 ### Nhật ký tiến độ
+- 2026-12-18 (Phase 48 — M48.11, FR-24.6/FR-25.8, xong): báo cáo "Issue map giật rồi trống" — không tái hiện được trên
+  GPU Intel (ANGLE/Vulkan) ở DPR 1–1.5, throttle 1–6; chỉ tạo được view trống bằng `loseContext()` không restore. Sửa
+  phòng thủ dùng chung `pixiHost.ts`: phục hồi mất context (restore → dựng lại texture/scene; không restore → dựng lại
+  app tối đa 2 lần rồi hiện thông báo), nhả context khi unmount, lọc NaN/Inf camera/cạnh, `resolution` ≤ 2, `MAX_EDGES`.
+  Đo lại: số khung/pixel không đổi; ép mất context giờ tự vẽ lại. Chưa xác nhận trên GPU của chủ repo. PRD 1.30.
 - 2026-12-17 (Phase 48 — M48.10, FR-25.7, xong): thêm phụ thuộc `blocked_by` (alias `depends_on`) cho Issue map:
   cạnh có hướng blocker→bị chặn, điểm chặn bắc cầu (chỉ đếm việc chưa xong, phát hiện chu trình), quầng cam + huy
   hiệu `⛓ N`, panel "Làm trước", toggle `⛓ Phụ thuộc`/`Chỉ chuỗi phụ thuộc`, menu `Bị chặn bởi…`/`Gỡ chặn` (ghi qua
