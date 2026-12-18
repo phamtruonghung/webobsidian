@@ -6,6 +6,15 @@ changes. The format is loosely based on [Keep a Changelog](https://keepachangelo
 
 ## [Unreleased]
 
+### Fixed
+- **Issue map pan/zoom: defensive render fix (not confirmed against the reported live failure).** The
+  dashed dependency (`blocked_by`) layer is no longer rebuilt every frame; it is cached and rebuilt only
+  when zoom, node positions, hover fade or data/settings change, or the viewport leaves a clip region
+  about three viewports wide (max 400 dashes per edge). Added NaN/Infinity guards for zoom, fly-to,
+  camera and auto-fit, and auto-fit now runs once and never after a user gesture (wheel, pan, node
+  drag, focus). Reported jitter and blank canvas on the live `/mindmap` could not be reproduced in
+  headless Chromium, so this is a hardening change; it still needs confirmation on a real GPU.
+
 ### Changed
 - **The Issue map is now a force-directed network, like the Graph view.** The left-to-right tree is
   gone. Every issue and every task is a node (issues are larger hubs with a ring; fill follows status,

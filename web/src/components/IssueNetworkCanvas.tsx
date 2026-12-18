@@ -15,6 +15,9 @@ import {
   type ToWorker,
 } from '../lib/graphSim';
 import { createEdgeLayer, type EdgeLayer } from '../lib/graphEdgeMesh';
+import {
+  dashSegments, finiteOr, fitTarget, pairKeys, rectContains, sanitizeCam, shouldAutoFit, viewRect, type Rect,
+} from '../lib/issueMapRender';
 import { labelOrder, type GraphStatus, type IssueGraph } from '../lib/issueGraph';
 import type { Application, Container, Graphics, Sprite, Text, Texture } from 'pixi.js';
 
@@ -177,6 +180,9 @@ const IssueNetworkCanvas = forwardRef<IssueNetworkCanvasHandle, IssueNetworkCanv
     const edgesHidden = useRef(true);
     const lastEdgeK = useRef(-1);
     const userMoved = useRef(false);
+    const depsDirty = useRef(true); // dependency layer needs a rebuild (positions / fades / graph / toggle changed)
+    const depsView = useRef<{ k: number; clip: Rect } | null>(null); // camera scale + world rect the layer was drawn for
+    const depPairs = useRef<Set<string>>(new Set());
     const sref = useRef(settings);
     sref.current = settings;
     const pref = useRef(props);
@@ -242,7 +248,7 @@ const IssueNetworkCanvas = forwardRef<IssueNetworkCanvasHandle, IssueNetworkCanv
       const v = cam.current;
       const dpr = dprNow();
       let e = v.k * dpr;
-      const t = (zoomTarget.current = Math.min(SCALE_MAX, Math.max(SCALE_MIN, zoomTarget.current)));
+      const t = (zoomTarget.current = Math.min(SCALE_MAX, Math.max(SCALE_MIN, finiteOr(zoomTarget.current, 1))));
       if ((e > t ? e / t : t / e) - 1 < 0.01) return false;
       const wrap = wrapRef.current;
       const a = zoomAnchor.current ?? {
@@ -266,7 +272,11 @@ const IssueNetworkCanvas = forwardRef<IssueNetworkCanvasHandle, IssueNetworkCanv
       const wrap = wrapRef.current;
       const W = wrap?.clientWidth || 900;
       const H = wrap?.clientHeight || 600;
-      const t = (zoomTarget.current = Math.min(SCALE_MAX, Math.max(SCALE_MIN, zoomTarget.current)));
+      const t = (zoomTarget.current = Math.min(SCALE_MAX, Math.max(SCALE_MIN, finiteOr(zoomTarget.current, 1))));
+      if (!Number.isFinite(n.x) || !Number.isFinite(n.y)) {
+        flyNode.current = null;
+        return false;
+      }
       let e = v.k * dpr;
       e = e * 0.85 + t * 0.15;
       v.k = e / dpr;
@@ -393,25 +403,37 @@ const IssueNetworkCanvas = forwardRef<IssueNetworkCanvasHandle, IssueNetworkCanv
         adj.get(b)!.add(a);
       }
       depsRef.current = out;
+      depPairs.current = pairKeys(out);
       depAdjRef.current = adj;
+      depsDirty.current = true;
     };
 
-    // Dashed orange edges, arrowhead at the blocked end stopping at the disc edge. Redrawn every frame (few edges).
+    // Dashed orange edges, arrowhead at the blocked end stopping at the disc edge. Rebuilt only when scale, positions,
+    // fades, deps or settings changed, or the viewport left the clipped region (dashes are clipped to ~3 viewports).
     const drawDeps = () => {
       const p = pixi.current;
       if (!p) return;
       const g = p.depGfx;
-      g.clear();
       const deps = depsRef.current;
+      const k = cam.current.k || 1;
+      const wrap = wrapRef.current;
+      const W = wrap?.clientWidth || 900;
+      const H = wrap?.clientHeight || 600;
+      const view = viewRect(cam.current, W, H);
+      const cached = depsView.current;
+      if (!depsDirty.current && cached && cached.k === k && rectContains(cached.clip, view)) return;
+      depsDirty.current = false;
+      const clip = viewRect(cam.current, W, H, 1);
+      depsView.current = { k, clip };
+      g.clear();
       if (!showDepsOn() || !deps.length) return;
       const s = sref.current;
-      const k = cam.current.k || 1;
       const px = 1 / k; // world units per CSS pixel
       const lw = 1.6 * px;
       const dash = 6 * px;
       const gap = 4 * px;
       const ah = 9 * px;
-      const pairs = new Set(deps.map((d) => `${d.a.id}\u0000${d.b.id}`));
+      const pairs = depPairs.current;
       for (const { a, b } of deps) {
         const ax = a.x ?? 0, ay = a.y ?? 0, bx = b.x ?? 0, by = b.y ?? 0;
         const dx = bx - ax, dy = by - ay;
@@ -430,9 +452,7 @@ const IssueNetworkCanvas = forwardRef<IssueNetworkCanvasHandle, IssueNetworkCanv
         const alpha = 0.95 * Math.min(a.fade, b.fade);
         if (alpha < 0.03) continue;
         const lineEnd = Math.max(0, L - ah * 0.8);
-        const step = Math.max(dash + gap, lineEnd / 400);
-        for (let t = 0; t < lineEnd; t += step) {
-          const t2 = Math.min(t + dash, lineEnd);
+        for (const [t, t2] of dashSegments(sx, sy, ux, uy, lineEnd, dash, gap, clip)) {
           g.moveTo(sx + ux * t, sy + uy * t).lineTo(sx + ux * t2, sy + uy * t2);
         }
         g.stroke({ width: lw, color: DEP_COLOR, alpha });
@@ -725,13 +745,19 @@ const IssueNetworkCanvas = forwardRef<IssueNetworkCanvasHandle, IssueNetworkCanv
       if (tick) {
         pendingTick.current = null;
         applyPositions(nodesRef.current, tick, genRef.current);
-        if (!fittedRef.current && alphaRef.current < 0.1) {
+        depsDirty.current = true;
+        if (shouldAutoFit({ fitted: fittedRef.current, alpha: alphaRef.current, userMoved: userMoved.current })) {
           fittedRef.current = true;
-          if (!userMoved.current) fitToView();
+          fitToView();
         }
       }
       const zooming = flyNode.current ? stepFly() : stepZoom();
       const fading = stepFade();
+      if (fading || fullDirty.current) depsDirty.current = true;
+      if (!sanitizeCam(cam.current)) {
+        resetCamera();
+        depsDirty.current = true;
+      }
       const { x, y, k } = cam.current;
       p.world.position.set(x, y);
       p.world.scale.set(k);
@@ -784,27 +810,17 @@ const IssueNetworkCanvas = forwardRef<IssueNetworkCanvasHandle, IssueNetworkCanv
       const nodes = nodesRef.current;
       const wrap = wrapRef.current;
       if (!nodes.length || !wrap) return;
-      let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-      for (const n of nodes) {
-        x0 = Math.min(x0, n.x ?? 0);
-        y0 = Math.min(y0, n.y ?? 0);
-        x1 = Math.max(x1, n.x ?? 0);
-        y1 = Math.max(y1, n.y ?? 0);
-      }
-      const W = wrap.clientWidth || 900;
-      const H = wrap.clientHeight || 600;
-      const PAD = 80;
-      const k = Math.min((W - PAD * 2) / Math.max(1, x1 - x0), (H - PAD * 2) / Math.max(1, y1 - y0));
-      const target = Math.max(SCALE_MIN, k * dprNow());
-      if (target >= devScale(cam.current.k)) return;
-      zoomTarget.current = target;
-      flyNode.current = { x: (x0 + x1) / 2, y: (y0 + y1) / 2 };
+      const f = fitTarget(nodes, wrap.clientWidth || 900, wrap.clientHeight || 600, 80, dprNow(), SCALE_MIN);
+      if (!f || f.target >= devScale(cam.current.k)) return;
+      zoomTarget.current = f.target;
+      flyNode.current = { x: f.cx, y: f.cy };
       scheduleRender(true);
     };
 
     const buildScene = () => {
       const p = pixi.current;
       if (!p) return;
+      depsDirty.current = true;
       try {
         const { Sprite, Container } = mod.current!;
         p.cols = getCols();
@@ -995,6 +1011,7 @@ const IssueNetworkCanvas = forwardRef<IssueNetworkCanvasHandle, IssueNetworkCanv
         );
         flyNode.current = { x: n.x, y: n.y };
         userMoved.current = true;
+        fittedRef.current = true;
         scheduleRender(false);
       },
     }));
@@ -1189,6 +1206,7 @@ const IssueNetworkCanvas = forwardRef<IssueNetworkCanvasHandle, IssueNetworkCanv
           zoomAnchor.current = { x: e.clientX - rect.left, y: e.clientY - rect.top };
         }
         userMoved.current = true;
+        fittedRef.current = true;
         scheduleRender(false);
       };
       canvas.addEventListener('wheel', onWheel, { passive: false });
@@ -1270,12 +1288,15 @@ const IssueNetworkCanvas = forwardRef<IssueNetworkCanvasHandle, IssueNetworkCanv
         dragNode.current.y = w.y;
         post({ type: 'move', i: dragNode.current.i, x: w.x, y: w.y });
         userMoved.current = true;
+        fittedRef.current = true;
+        flyNode.current = null;
         scheduleRender(true);
       } else {
         cam.current.x += dx;
         cam.current.y += dy;
         flyNode.current = null;
         userMoved.current = true;
+        fittedRef.current = true;
         scheduleRender(false);
       }
     };

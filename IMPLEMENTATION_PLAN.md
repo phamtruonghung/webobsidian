@@ -4,7 +4,7 @@
 > Quy ước: `[ ]` chưa làm · `[~]` đang làm · `[x]` xong.
 > Cập nhật file này **mỗi khi** một mục thay đổi trạng thái.
 
-Cập nhật lần cuối: 2026-12-17 (Phase 48 — M48.10: phụ thuộc `blocked_by` giữa việc trên Issue map, FR-25.7). Trước đó 2026-12-15 (Phase 48 — M48.7–M48.9: Issue map thành network force-directed như Graph view, server `links`/`linksRaw`, FR-25). Trước đó 2026-12-15 (Phase 48 — M48.6: mind map phủ mọi task, nhóm góc Issues/Tasks, màu trạng thái + legend, FR-25). Trước đó 2026-12-15 (Phase 48 — Issue mind map: vấn đề, việc cần làm, việc con, liên hệ `related` — FR-25, xong M48.1–M48.5). Trước đó 2026-12-15 (Phase 47 — hiệu năng Graph view: sim trong Web Worker, edge bằng Mesh buffer, declutter lưới, giữ vị trí khi lọc: FR-24, xong `[x]`). Trước đó 2026-11-05 (Phase 46 — template picker liệt kê mọi thư mục `templates` thay vì thư mục đầu tiên: FR-17, issue #64; sửa dòng "Checked:" của `templates-empty` render literal thẻ HTML, issue #66)
+Cập nhật lần cuối: 2026-12-18 (Phase 48 — M48.11: hợp đồng render pan/zoom của Issue map, sửa phòng thủ giật/trắng canvas, FR-25.8). Trước đó 2026-12-17 (Phase 48 — M48.10: phụ thuộc `blocked_by` giữa việc trên Issue map, FR-25.7). Trước đó 2026-12-15 (Phase 48 — M48.7–M48.9: Issue map thành network force-directed như Graph view, server `links`/`linksRaw`, FR-25). Trước đó 2026-12-15 (Phase 48 — M48.6: mind map phủ mọi task, nhóm góc Issues/Tasks, màu trạng thái + legend, FR-25). Trước đó 2026-12-15 (Phase 48 — Issue mind map: vấn đề, việc cần làm, việc con, liên hệ `related` — FR-25, xong M48.1–M48.5). Trước đó 2026-12-15 (Phase 47 — hiệu năng Graph view: sim trong Web Worker, edge bằng Mesh buffer, declutter lưới, giữ vị trí khi lọc: FR-24, xong `[x]`). Trước đó 2026-11-05 (Phase 46 — template picker liệt kê mọi thư mục `templates` thay vì thư mục đầu tiên: FR-17, issue #64; sửa dòng "Checked:" của `templates-empty` render literal thẻ HTML, issue #66)
 
 ---
 
@@ -876,8 +876,24 @@ Cập nhật lần cuối: 2026-12-17 (Phase 48 — M48.10: phụ thuộc `block
       `blockedBy.ts` + `issueGraph.ts` (cạnh `depends` có hướng, `blockScore` bắc cầu, chu trình, `topBlockers`);
       canvas (cạnh cam nét đứt + mũi tên, quầng, huy hiệu `⛓ N`, ⚠ chu trình); toolbar toggle, panel "Làm trước",
       legend, menu `Bị chặn bởi…`/`Gỡ chặn`; test `web/tests/issueDeps.test.ts` + server tests
+- [x] M48.11 Issue map — hợp đồng render pan/zoom (FR-25.8, sửa **phòng thủ**; helper `web/src/lib/issueMapRender.ts`):
+  - [x] Cache + clip lớp cạnh phụ thuộc (dựng lại chỉ khi `k`/vị trí node/hover/deps-graph-settings đổi hoặc viewport
+        rời vùng clip; world rect ~3 viewport, tối đa 400 nét/cạnh, pha neo đầu đường, tập reciprocal tính một lần)
+  - [x] Guard NaN/Infinity (`finiteOr` cho zoom, `stepFly` huỷ, `sanitizeCam`, `fitTarget` bỏ node không hữu hạn)
+  - [x] Auto-fit một lần khi layout nguội, dừng sau thao tác người dùng (`shouldAutoFit`, huỷ fly fit đang chạy)
+  - [x] Unit test `web/tests/issueMapRender.test.ts` (9 test)
+  - [x] typecheck sạch + test xanh (web 221/221, server 194/194)
+  - [x] Đo lại trên Chromium headless (SwiftShader): chi phí dựng lớp phụ thuộc ~một nửa `doRender`; Pixi
+        `updateGpuContext` khi wheel zoom 68 → 47 ms. **Không tái hiện** được lỗi giật/trắng của owner
+  - [ ] Xác nhận trên trình duyệt thật của owner (GPU thật) rằng hết giật/mất hình
 
 ### Nhật ký tiến độ
+- 2026-12-18 (Phase 48 — M48.11, FR-25.8, code xong, **chưa xác nhận trên lỗi thật**): sửa phòng thủ giật/trắng canvas
+  Issue map. Lớp cạnh phụ thuộc được cache (chỉ dựng lại khi `k`/vị trí/hover/dữ liệu đổi hoặc viewport rời vùng clip
+  ~3 viewport, tối đa 400 nét/cạnh); guard NaN/Infinity (zoom, fly, camera, fit); auto-fit một lần và dừng sau thao
+  tác người dùng. Owner báo lỗi trên `/mindmap` thật nhưng **không tái hiện** được trên Chromium headless (kể cả với
+  workspace state thật, DPR 1/1.5); chi phí riêng của Issue map duy nhất tìm thấy là dựng lại lớp phụ thuộc mỗi frame.
+  typecheck + test xanh (web 221, server 194, 9 test mới). Còn mở: xác nhận trên GPU thật của owner. PRD 1.30.
 - 2026-12-17 (Phase 48 — M48.10, FR-25.7, xong): thêm phụ thuộc `blocked_by` (alias `depends_on`) cho Issue map:
   cạnh có hướng blocker→bị chặn, điểm chặn bắc cầu (chỉ đếm việc chưa xong, phát hiện chu trình), quầng cam + huy
   hiệu `⛓ N`, panel "Làm trước", toggle `⛓ Phụ thuộc`/`Chỉ chuỗi phụ thuộc`, menu `Bị chặn bởi…`/`Gỡ chặn` (ghi qua

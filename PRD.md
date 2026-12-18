@@ -1,7 +1,10 @@
 # PRD — WebObsidian
 
 > Product Requirements Document
-> Phiên bản: 1.29 · Cập nhật: 2026-12-17 · Trạng thái: Draft
+> Phiên bản: 1.30 · Cập nhật: 2026-12-18 · Trạng thái: Draft
+> Changelog 1.30 (FR-25.8 — hợp đồng render pan/zoom của Issue map, sửa phòng thủ): lớp cạnh phụ thuộc không còn dựng
+> lại mỗi frame, thêm guard NaN/Infinity và auto-fit chỉ chạy một lần, dừng sau thao tác người dùng. **Chưa xác nhận**
+> trên lỗi thật (giật + trắng canvas ở `/mindmap` của owner; không tái hiện được trên Chromium headless).
 > Changelog 1.29 (FR-25.7 — phụ thuộc giữa việc): frontmatter `blocked_by` (alias `depends_on`) → cạnh có hướng
 > blocker→bị chặn trên Issue map, điểm chặn bắc cầu (`blockScore`), cờ chu trình, quầng/huy hiệu `⛓ N`, panel
 > "Làm trước", toggle `⛓ Phụ thuộc`, menu `Bị chặn bởi…`/`Gỡ chặn`; `TaskRecord`/`IssueRecord` thêm `blockedByRaw`/
@@ -1234,6 +1237,19 @@ trên frontmatter — không DB, không sync, không dependency runtime mới.
     đầu) và `Gỡ chặn → <tiêu đề>` (chỉ bỏ đúng phần tử đó khỏi `blocked_by`/`depends_on`).
   - **Kiểm thử**: `web/tests/issueDeps.test.ts` (parse, điểm, chu trình, topBlockers, lọc); server test
     `routes/issues.test.ts` + `services/tasks.test.ts` cho `blockedBy`/`blockedByRaw`.
+- **FR-25.8 · Hợp đồng render pan/zoom** (v1.30, `IssueNetworkCanvas.tsx`; helper thuần `web/src/lib/issueMapRender.ts`,
+  test `web/tests/issueMapRender.test.ts`). Đây là sửa **phòng thủ**: owner báo giật + canvas trắng trên `/mindmap`
+  thật, **không tái hiện được** trên Chromium headless (SwiftShader) với bản sao vault thật; chưa xác nhận trên GPU thật.
+  - **Lớp cạnh phụ thuộc (nét đứt) được cache**, chỉ dựng lại khi: scale camera `k` đổi; vị trí node đổi (tick worker /
+    kéo node / `fullDirty`); độ mờ hover đổi; deps/graph/`showDeps`/settings đổi; hoặc viewport rời vùng clip đã cache.
+    Frame chỉ pan thì dùng lại lớp cũ.
+  - **Clip**: nét đứt chỉ vẽ trong hình chữ nhật world rộng ~3 viewport (lề 1 viewport mỗi phía); tối đa 400 nét/cạnh
+    tính trên độ dài đã clip; pha nét đứt neo ở đầu đường; tập cặp cạnh hai chiều (reciprocal) tính một lần mỗi lần
+    đồng bộ graph.
+  - **Guard NaN/Infinity**: đích zoom qua `finiteOr`; `stepFly` huỷ nếu node đích không hữu hạn; camera không hữu hạn
+    thì reset (`sanitizeCam`); auto-fit (`fitTarget`) bỏ qua node không hữu hạn và không làm gì nếu không còn node nào.
+  - **Auto-fit** chạy đúng một lần khi layout nguội (alpha < 0.1) và **không bao giờ** chạy sau thao tác người dùng
+    (wheel, pan, kéo node, `focusNode`): các thao tác này đặt `fitted = true` và huỷ fly fit đang chạy (`shouldAutoFit`).
 - **Non-goals (v1)**: không kéo-thả để đổi cha/đổi vấn đề, (dependency/blocked-by giữa task: **đã làm ở v1.29**, xem
   FR-25.7), không lưu vị trí node tự do, không export ảnh, không realtime multi-user, không đổi tên file.
 
