@@ -1,9 +1,16 @@
 // Pure geometry for the graph edge/arrow meshes (no pixi import; testable in node).
 // Buffers are preallocated once per scene and refilled in place every frame.
 
+export type IndexArray = Uint16Array | Uint32Array;
+
+/** Uint16 when every vertex index fits in 65535, else Uint32 (WebGL2 always supports it). */
+export function indexArrayFor(vertexCount: number, length: number): IndexArray {
+  return vertexCount <= 65535 ? new Uint16Array(length) : new Uint32Array(length);
+}
+
 /** 2 triangles per edge quad, 4 verts per edge. */
-export function edgeIndices(edgeCount: number): Uint32Array {
-  const idx = new Uint32Array(edgeCount * 6);
+export function edgeIndices(edgeCount: number): IndexArray {
+  const idx = indexArrayFor(edgeCount * 4, edgeCount * 6);
   for (let e = 0; e < edgeCount; e++) {
     const v = e * 4;
     const o = e * 6;
@@ -18,8 +25,8 @@ export function edgeIndices(edgeCount: number): Uint32Array {
 }
 
 /** 1 triangle per arrow, 3 verts per edge. */
-export function arrowIndices(edgeCount: number): Uint32Array {
-  const idx = new Uint32Array(edgeCount * 3);
+export function arrowIndices(edgeCount: number): IndexArray {
+  const idx = indexArrayFor(edgeCount * 3, edgeCount * 3);
   for (let i = 0; i < idx.length; i++) idx[i] = i;
   return idx;
 }
@@ -51,10 +58,13 @@ export function fillEdgeQuads(
     if (include) ok = isFn ? (include as (e: number) => boolean)(e) : (include as Uint8Array)[e] !== 0;
     const dx = xs[b] - ax;
     const dy = ys[b] - ay;
-    const len = ok ? Math.hypot(dx, dy) : 0;
-    if (!(len > 0)) {
-      out[o] = out[o + 2] = out[o + 4] = out[o + 6] = ax;
-      out[o + 1] = out[o + 3] = out[o + 5] = out[o + 7] = ay;
+    const len = ok && Number.isFinite(halfWidth) ? Math.hypot(dx, dy) : 0;
+    if (!(len > 0) || !Number.isFinite(len)) {
+      // degenerate (zero-area) quad; never emit NaN/Inf
+      const fx = Number.isFinite(ax) ? ax : 0;
+      const fy = Number.isFinite(ay) ? ay : 0;
+      out[o] = out[o + 2] = out[o + 4] = out[o + 6] = fx;
+      out[o + 1] = out[o + 3] = out[o + 5] = out[o + 7] = fy;
       continue;
     }
     const px = (-dy / len) * halfWidth;
@@ -93,6 +103,14 @@ export function fillArrows(
     const tx = bx - Math.cos(ang) * r;
     const ty = by - Math.sin(ang) * r;
     const o = e * 6;
+    if (!Number.isFinite(tx + ty + size)) {
+      // degenerate (zero-area) arrow; never emit NaN/Inf
+      const fx = Number.isFinite(bx) ? bx : 0;
+      const fy = Number.isFinite(by) ? by : 0;
+      out[o] = out[o + 2] = out[o + 4] = fx;
+      out[o + 1] = out[o + 3] = out[o + 5] = fy;
+      continue;
+    }
     out[o] = tx;
     out[o + 1] = ty;
     out[o + 2] = tx - Math.cos(ang - 0.4) * size;

@@ -16,7 +16,8 @@ import {
   type TickMessage,
   type ToWorker,
 } from '../lib/graphSim';
-import { createEdgeLayer, type EdgeLayer } from '../lib/graphEdgeMesh';
+import { createEdgeLayerFor, type EdgeLayer } from '../lib/graphEdgeMesh';
+import { applyCamera, clampResolution, finiteOr, guardedRender, isSoftwareRenderer, MAX_REBUILDS, pixiInitOptions, supportsMesh, watchContextLoss } from '../lib/pixiHost';
 import type { Application, Container, Sprite, Text, Texture } from 'pixi.js';
 
 type NodeKind = 'note' | 'attachment' | 'unresolved' | 'tag';
@@ -54,6 +55,8 @@ interface ColorSet {
 }
 interface PixiCtx {
   app: Application;
+  /** app.render() that logs a failed frame once and never throws. */
+  render: () => void;
   world: Container;
   edgeLayer: Container;
   nodeLayer: Container;
@@ -100,7 +103,10 @@ const nodeRadius = (n: GNode, s: GraphSettings) => baseNodeRadius(n.deg, s.nodeS
 // px, and nodeScale = √(1/scale) so the on-screen radius is getSize()·√scale
 // DEVICE px. Our camera k is in CSS px, so the device scale is e = k·dpr and
 // anything following the √zoom law maps to CSS px via √(k/dpr).
-const dprNow = () => window.devicePixelRatio || 1;
+// The renderer's resolution is fixed at init (clamped), so camera math uses that, never the live
+// window.devicePixelRatio (which can change when the window moves between monitors / zoom).
+let rendererRes = clampResolution(typeof window !== 'undefined' ? window.devicePixelRatio : 1);
+const dprNow = () => rendererRes;
 const devScale = (k: number) => Math.max(1e-6, k) * dprNow();
 const renderScale = (k: number) => Math.sqrt(Math.max(1e-6, k) / dprNow()); // CSS px per world unit under the √zoom law
 const screenRadius = (n: GNode, s: GraphSettings, k: number) =>
@@ -145,6 +151,12 @@ export default function GraphView() {
   const pixi = useRef<PixiCtx | null>(null);
   const mod = useRef<typeof import('pixi.js') | null>(null);
   const cam = useRef({ x: 0, y: 0, k: 1 });
+  const lastCam = useRef({ x: 0, y: 0, k: 1 }); // last finite camera (sanitizeCamera fallback)
+  const [rebuildKey, setRebuildKey] = useState(0); // bump → destroy + rebuild the Pixi app on a fresh canvas
+  const [gpuLost, setGpuLost] = useState(false);
+  const [softwareMode, setSoftwareMode] = useState(false);
+  const rebuildCount = useRef(0);
+  const rebuilding = useRef(false);
   // Obsidian's smooth zoom: wheel sets targetScale (device px), the render loop
   // lerps scale 15% toward it per frame, anchored at the cursor when zooming in
   // and at the viewport center when zooming out.
@@ -267,7 +279,7 @@ export default function GraphView() {
     const v = cam.current;
     const dpr = dprNow();
     let e = v.k * dpr;
-    const t = (zoomTarget.current = Math.min(SCALE_MAX, Math.max(SCALE_MIN, zoomTarget.current)));
+    const t = (zoomTarget.current = Math.min(SCALE_MAX, Math.max(SCALE_MIN, finiteOr(zoomTarget.current, 1))));
     if ((e > t ? e / t : t / e) - 1 < 0.01) return false;
     const wrap = wrapRef.current;
     const a = zoomAnchor.current ?? {
@@ -293,7 +305,7 @@ export default function GraphView() {
     const wrap = wrapRef.current;
     const W = wrap?.clientWidth || 900;
     const H = wrap?.clientHeight || 600;
-    const t = (zoomTarget.current = Math.min(SCALE_MAX, Math.max(SCALE_MIN, zoomTarget.current)));
+    const t = (zoomTarget.current = Math.min(SCALE_MAX, Math.max(SCALE_MIN, finiteOr(zoomTarget.current, 1))));
     let e = v.k * dpr;
     e = e * 0.85 + t * 0.15;
     v.k = e / dpr;
@@ -353,6 +365,8 @@ export default function GraphView() {
     }
     const zooming = flyNode.current ? stepFly() : stepZoom();
     const fading = stepFade();
+    applyCamera(cam.current, lastCam.current, SCALE_MIN / dprNow(), SCALE_MAX / dprNow());
+    lastCam.current = { ...cam.current };
     const { x, y, k } = cam.current;
     p.world.position.set(x, y);
     p.world.scale.set(k);
@@ -385,7 +399,7 @@ export default function GraphView() {
     if (fading) applyNodeAlphas();
     fullDirty.current = false;
     updateLabels();
-    p.app.render();
+    p.render();
     // debug/testing hook: expose the live camera + the resolved palette (used by automated
     // UI checks — e.g. exercising the theme switch and asserting the label ink matches the
     // active theme's --text-normal instead of eyeballing pixels).
@@ -662,7 +676,7 @@ export default function GraphView() {
           src[e] = (links[e].source as GNode).i;
           tgt[e] = (links[e].target as GNode).i;
         }
-        const layer = createEdgeLayer(mod.current!, links.length);
+        const layer = createEdgeLayerFor(mod.current!, p.app.renderer, links.length);
         p.edgeLayer.addChild(layer.base, layer.highlight, layer.arrows);
         p.edges = { layer, src, tgt, xs: new Float32Array(nodes.length), ys: new Float32Array(nodes.length) };
       }
@@ -718,6 +732,7 @@ export default function GraphView() {
     const PAD = 80; // room for node radius + label below the outermost nodes
     const k = Math.min((W - PAD * 2) / Math.max(1, x1 - x0), (H - PAD * 2) / Math.max(1, y1 - y0));
     const target = Math.max(SCALE_MIN, k * dprNow());
+    if (!Number.isFinite(target) || !Number.isFinite(x0 + x1 + y0 + y1)) return;
     if (target >= devScale(cam.current.k)) return; // already fits
     zoomTarget.current = target;
     flyNode.current = { x: (x0 + x1) / 2, y: (y0 + y1) / 2 } as GNode;
@@ -772,6 +787,8 @@ export default function GraphView() {
   // ---- init pixi (once) ---------------------------------------------------
   useEffect(() => {
     let destroyed = false;
+    let stopWatch: (() => void) | null = null;
+    rebuilding.current = false;
     (async () => {
       const PIXI = await import('pixi.js');
       if (destroyed) return;
@@ -790,18 +807,9 @@ export default function GraphView() {
       mod.current = PIXI;
       const wrap = wrapRef.current!;
       const app = new PIXI.Application();
-      await app.init({
-        canvas: canvasRef.current!,
-        width: wrap.clientWidth || 900,
-        height: wrap.clientHeight || 600,
-        antialias: true,
-        resolution: window.devicePixelRatio || 1,
-        autoDensity: true,
-        backgroundAlpha: 0,
-        autoStart: false,
-        preference: 'webgl',
-        powerPreference: 'high-performance',
-      });
+      const canvas = canvasRef.current!;
+      await app.init(pixiInitOptions(canvas, wrap.clientWidth || 900, wrap.clientHeight || 600));
+      rendererRes = app.renderer.resolution || 1;
       if (destroyed) {
         app.destroy(true);
         return;
@@ -815,10 +823,21 @@ export default function GraphView() {
       world.addChild(nodeLayer);
       app.stage.addChild(world);
       app.stage.addChild(labelLayer);
+      const software = isSoftwareRenderer(app.renderer);
+      if (software) {
+        console.info('[graph] WebGL unavailable — using canvas renderer');
+        setSoftwareMode(true);
+      }
 
-      const cg = new PIXI.Graphics().circle(0, 0, TEXR).fill(0xffffff);
-      const tex = app.renderer.generateTexture({ target: cg, resolution: 2, antialias: true });
-      cg.destroy();
+      // generateTexture output is a render texture: its pixels die with the GL context,
+      // so keep this factory to regenerate it after a context restore.
+      const makeDotTexture = () => {
+        const cg = new PIXI.Graphics().circle(0, 0, TEXR).fill(0xffffff);
+        const t = app.renderer.generateTexture({ target: cg, resolution: 2, antialias: true });
+        cg.destroy();
+        return t;
+      };
+      const tex = makeDotTexture();
 
       // Warm every Pixi pipeline (batch shader for Sprite/Text, mesh shader for the edge
       // and arrow meshes) in its own frame, so first-use shader compile/link is not
@@ -848,7 +867,7 @@ export default function GraphView() {
         edgeColor: 0xffffff,
         hlColor: 0xffffff,
       });
-      try {
+      if (supportsMesh(app.renderer)) try {
         const root = new PIXI.Container();
         const sprite = new PIXI.Sprite(tex);
         sprite.scale.set(0.5);
@@ -857,7 +876,7 @@ export default function GraphView() {
           style: { fontFamily: LABEL_FONT, fontSize: 14, fill: 0xffffff },
           resolution: 2,
         });
-        const layer = createEdgeLayer(PIXI, 1);
+        const layer = createEdgeLayerFor(PIXI, app.renderer, 1);
         layer.update(edgeInput(true, 0)); // hovered=0 → highlight drawn; arrows on
         root.addChild(sprite, text, layer.base, layer.highlight, layer.arrows);
         root.alpha = WARM_ALPHA;
@@ -883,6 +902,7 @@ export default function GraphView() {
 
       pixi.current = {
         app,
+        render: guardedRender(() => app.render(), 'graph'),
         world,
         edgeLayer,
         nodeLayer,
@@ -895,21 +915,49 @@ export default function GraphView() {
         cols: getCols(),
       };
       buildScene(); // builds from current data (or nothing yet)
+      stopWatch = watchContextLoss(canvas, {
+        onRestored: () => {
+          const cur = pixi.current;
+          if (!cur || destroyed) return;
+          const old = cur.tex;
+          cur.tex = makeDotTexture();
+          buildScene(); // re-creates sprites (new texture) and edge meshes (fresh buffers)
+          old.destroy(true);
+          edgesDirty.current = true;
+          scheduleRender(true);
+        },
+        onGiveUp: () => {
+          if (destroyed) return;
+          if (rebuildCount.current < MAX_REBUILDS) {
+            rebuildCount.current++;
+            rebuilding.current = true;
+            setRebuildKey((n) => n + 1);
+          } else {
+            setGpuLost(true);
+          }
+        },
+      });
     })();
     return () => {
       destroyed = true;
+      stopWatch?.();
       if (rafRef.current) cancelAnimationFrame(rafRef.current);
       const p = pixi.current;
       if (p) {
         destroyLabels();
         p.edges?.layer.destroy();
         p.edges = null;
-        p.app.destroy(true, { children: true, texture: true });
+        try {
+          // On a rebuild React swaps the keyed canvas itself; on unmount Pixi removes it.
+          p.app.destroy(!rebuilding.current, { children: true, texture: true });
+        } catch (err) {
+          console.warn('[graph] app.destroy failed', err);
+        }
         pixi.current = null;
       }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [rebuildKey]);
 
   // Pane ⋯ menu → "Copy screenshot": extract the Pixi stage to a PNG.
   // (Reading the WebGL canvas directly would be blank — no preserveDrawingBuffer.)
@@ -1185,7 +1233,7 @@ export default function GraphView() {
     canvas.addEventListener('wheel', onWheel, { passive: false });
     return () => canvas.removeEventListener('wheel', onWheel);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [rebuildKey]);
 
   // ---- touch interactions (mobile): 1 finger = pan, pinch = zoom, tap = open node ----
   useEffect(() => {
@@ -1334,7 +1382,7 @@ export default function GraphView() {
       canvas.removeEventListener('touchcancel', onEnd);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [rebuildKey]);
 
   // ---- pointer interactions ----------------------------------------------
   const nodeAt = (clientX: number, clientY: number): GNode | null => {
@@ -1451,6 +1499,7 @@ export default function GraphView() {
     <div className="graph-view">
       <div className="graph-canvas-wrap" ref={wrapRef}>
         <canvas
+          key={rebuildKey}
           ref={canvasRef}
           style={{ cursor: 'grab', position: 'absolute', inset: 0 }}
           onMouseDown={onDown}
@@ -1461,6 +1510,22 @@ export default function GraphView() {
             setHover(null);
           }}
         />
+        {softwareMode && !gpuLost && (
+          <div
+            role="status"
+            style={{ position: 'absolute', top: 8, left: '50%', transform: 'translateX(-50%)', padding: '4px 10px', borderRadius: 6, fontSize: 12, background: 'var(--bg-secondary)', color: 'var(--text-normal)', border: '1px solid var(--background-modifier-border)', zIndex: 5, pointerEvents: 'none', maxWidth: '90%', textAlign: 'center' }}
+          >
+            No GPU acceleration — graph runs in slow software mode. Enable Settings → System and performance → “Use graphics acceleration when available”.
+          </div>
+        )}
+        {gpuLost && (
+          <div
+            role="alert"
+            style={{ position: 'absolute', top: 8, left: '50%', transform: 'translateX(-50%)', padding: '4px 10px', borderRadius: 6, fontSize: 12, background: 'var(--bg-secondary)', color: 'var(--text-normal)', border: '1px solid var(--background-modifier-border)', zIndex: 5 }}
+          >
+            Graph renderer lost the GPU — reload to retry
+          </div>
+        )}
         <div className="graph-node-search">
           <Icon name="search" size={14} />
           <input

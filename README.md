@@ -151,7 +151,9 @@ scripts/merge-upstream-pr.sh <n>           # fetch refs/pull/<n>/head and merge 
   app does not know (`accepted`, `dropped`) is kept, shown first and never rewritten.
 - 🕸️ **Graph view** — force-directed graph built from your wikilinks, with fly-to node
   search and highlighting. The layout runs in a Web Worker and edges are drawn from reusable
-  mesh buffers, so a vault with hundreds of notes settles without blocking the page.
+  mesh buffers, so a vault with hundreds of notes settles without blocking the page. The graph and the
+  issue map also work without hardware acceleration (slower software canvas mode) and show a notice
+  explaining how to enable it (Settings → System and performance).
 - 📄 **New note from template** — pick a template from any `templates` folder in your vault (all of them
   are listed, so a folder holding only `.docx` files cannot hide the markdown ones) and it is
   created as `<folder>/<YYYY-MM-DD>-<slug>.md` with its placeholders filled and opened for you:

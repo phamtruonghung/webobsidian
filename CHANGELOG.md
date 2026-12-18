@@ -20,6 +20,9 @@ changes. The format is loosely based on [Keep a Changelog](https://keepachangelo
   badges. Use the actions menu and canvas pan/zoom instead.
 
 ### Added
+- **"No GPU acceleration" notice on the Graph view and Issue map.** When the renderer runs in software mode a small,
+  non-blocking note explains it is slow and points to Settings → System and performance → "Use graphics acceleration
+  when available".
 - **Issue map shows task/issue dependencies (`blocked_by`).** Frontmatter `blocked_by` (alias
   `depends_on`, scalar or list, every wikilink inside a value is used, prose ignored) draws a directed
   orange dashed edge with an arrowhead from blocker to blocked item. Blockers get an orange halo and a
@@ -101,6 +104,18 @@ changes. The format is loosely based on [Keep a Changelog](https://keepachangelo
   before the first frame, so the opening second performs no main-thread long task.
 
 ### Fixed
+- **Graph view and Issue map are no longer blank when the browser has no WebGL.** With hardware acceleration off
+  (e.g. Edge on Windows, `edge://gpu` showing WebGL Disabled) pixi.js silently falls back to its canvas renderer, which
+  has no mesh pipe, so the edge `Mesh` threw a `TypeError` on every frame and nothing was drawn. Renderer capability is
+  now detected after init; in software mode edges are drawn with `Graphics` (one factory picks the edge layer, so no
+  `Mesh` is ever created there) and the GL warm-up is skipped. A frame that throws is logged once (`[graph]`) and the
+  render loop keeps running. The context-loss and NaN guards from the previous fix stay as hardening.
+- **Graph view and Issue map recover from a lost GPU context instead of staying blank.** Reported as the map
+  "jittering then going empty"; we could not reproduce it on an Intel GPU, so this is a defensive fix, unconfirmed
+  on the reporter's GPU. A shared `pixiHost` helper now handles `webglcontextlost`/`restored` (textures and scene
+  are rebuilt on restore; with no restore within 3 s the renderer is rebuilt on a fresh canvas, at most twice, then
+  a "Graph renderer lost the GPU - reload to retry" message is shown), releases the GL context on unmount, drops
+  NaN/Infinity from the camera and edge buffers, clamps the render resolution to 2x and caps the edge mesh size.
 - **The template picker's "Checked:" line prints folder names, not HTML.** When two or more `templates`
   folders exist and none of them holds a `.md`, the `templates-empty` message built its folder list by
   joining on `'</code>, <code>'` — an ordinary string child in JSX, so React escaped it and the line read

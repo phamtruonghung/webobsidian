@@ -73,3 +73,59 @@ test('edgeStyle: matches the original formulas', () => {
   assert.equal(edgeStyle(1, 0.1, 1).arrowAlpha, 0);
   assert.ok(Number.isFinite(edgeStyle(1, 0, 1).halfWidth));
 });
+
+test('fillEdgeQuads/fillArrows never emit NaN/Inf', () => {
+  const xs = [0, NaN, Infinity, 5, 5];
+  const ys = [0, 1, 2, NaN, 5];
+  const src = Uint32Array.of(0, 0, 0, 3, 4, 0);
+  const tgt = Uint32Array.of(1, 2, 3, 0, 4, 4);
+  const q = new Float32Array(src.length * 8);
+  fillEdgeQuads(q, xs, ys, src, tgt, 1);
+  assert.ok(q.every(Number.isFinite));
+  fillEdgeQuads(q, [0, 3], [0, 4], Uint32Array.of(0), Uint32Array.of(1), NaN);
+  assert.ok(q.slice(0, 8).every(Number.isFinite));
+  const a = new Float32Array(src.length * 6);
+  fillArrows(a, xs, ys, src, tgt, 2, () => 1);
+  assert.ok(a.every(Number.isFinite));
+  const b = new Float32Array(6);
+  fillArrows(b, [0, 3], [0, 4], Uint32Array.of(0), Uint32Array.of(1), NaN, () => 1);
+  assert.ok(b.every(Number.isFinite));
+});
+
+test('index type: Uint16 when vertices fit, Uint32 otherwise', () => {
+  assert.ok(edgeIndices(100) instanceof Uint16Array);
+  assert.ok(edgeIndices(16383) instanceof Uint16Array); // 65532 verts
+  assert.ok(edgeIndices(16384) instanceof Uint32Array); // 65536 verts
+  assert.ok(arrowIndices(21845) instanceof Uint16Array); // 65535 verts
+  assert.ok(arrowIndices(21846) instanceof Uint32Array);
+  assert.equal(edgeIndices(16384)[6 * 16383 + 5], 4 * 16383 + 2);
+});
+
+test('createEdgeLayer caps edges at MAX_EDGES', async () => {
+  const { MAX_EDGES, createEdgeLayer } = await import('../src/lib/graphEdgeMesh');
+  assert.equal(MAX_EDGES, 200_000);
+  const made: { positions: Float32Array; indices: ArrayLike<number> }[] = [];
+  const fake = {
+    MeshGeometry: class {
+      batchMode = '';
+      constructor(o: { positions: Float32Array; indices: ArrayLike<number> }) {
+        made.push(o);
+      }
+    },
+    Mesh: class {
+      visible = true;
+    },
+    Texture: { WHITE: {} },
+  };
+  const warn = console.warn;
+  let warned = 0;
+  console.warn = () => void warned++;
+  try {
+    createEdgeLayer(fake as never, MAX_EDGES + 5);
+  } finally {
+    console.warn = warn;
+  }
+  assert.equal(warned, 1);
+  assert.equal(made[0].positions.length, MAX_EDGES * 8);
+  assert.ok(made[0].indices instanceof Uint32Array);
+});

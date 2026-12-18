@@ -1,7 +1,16 @@
 # PRD — WebObsidian
 
 > Product Requirements Document
-> Phiên bản: 1.29 · Cập nhật: 2026-12-17 · Trạng thái: Draft
+> Phiên bản: 1.31 · Cập nhật: 2026-12-18 · Trạng thái: Draft
+> Changelog 1.31 (FR-24.7 / FR-25.8 — Graph view & Issue map chạy được khi không có WebGL): nguyên nhân view trống trên
+> Edge/Win10 tắt tăng tốc phần cứng — pixi.js 8 tự rơi về CanvasRenderer, không có render pipe `mesh` nên `PIXI.Mesh`
+> của cạnh ném `TypeError` mỗi khung và không vẽ gì. Thêm phát hiện năng lực renderer (`supportsMesh`/`isSoftwareRenderer`
+> trong `pixiHost.ts`), layer cạnh bằng `Graphics` chọn qua một factory `createEdgeLayerFor`, `guardedRender` để lỗi vẽ không
+> giết vòng lặp, và thông báo "chế độ phần mềm" trên cả hai view. Các guard của 1.30 giữ nguyên làm lớp phòng thủ.
+> Changelog 1.30 (FR-24.6 / FR-25.8 — renderer Graph view & Issue map bền hơn khi GPU/DPR bất thường): helper dùng chung
+> `web/src/lib/pixiHost.ts`; phục hồi mất WebGL context (có giới hạn dựng lại + thông báo), nhả context khi unmount,
+> lọc NaN/Inf cho camera và buffer cạnh, `resolution` chặn ≤ 2, mesh cạnh có trần `MAX_EDGES`. Lý do: báo cáo "map
+> giật rồi trống" trên GPU của chủ repo — **không tái hiện được** trên GPU Intel của ta; đây là sửa phòng thủ, chưa xác nhận trên GPU của họ.
 > Changelog 1.29 (FR-25.7 — phụ thuộc giữa việc): frontmatter `blocked_by` (alias `depends_on`) → cạnh có hướng
 > blocker→bị chặn trên Issue map, điểm chặn bắc cầu (`blockScore`), cờ chu trình, quầng/huy hiệu `⛓ N`, panel
 > "Làm trước", toggle `⛓ Phụ thuộc`, menu `Bị chặn bởi…`/`Gỡ chặn`; `TaskRecord`/`IssueRecord` thêm `blockedByRaw`/
@@ -1091,6 +1100,38 @@ trung bình 26 ms với 11 khung > 50 ms.
   > 100 ms sau giây đầu tiên. `npm run typecheck` và `npm test` sạch; layout và cái được hiển thị/lọc
   không đổi so với trước.
 
+- **FR-24.6 · Renderer bền khi GPU/DPR bất thường** (v1.30, dùng chung `GraphView.tsx` và `IssueNetworkCanvas.tsx` qua
+  `web/src/lib/pixiHost.ts`, test `web/tests/pixiHost.test.ts`; không đổi layout/hành vi bình thường):
+  - **Mất WebGL context**: lắng nghe `webglcontextlost` (gọi `preventDefault`) / `webglcontextrestored`. Khi restore
+    trong 3 s: sinh lại các texture node (`generateTexture`), dựng lại scene và `scheduleRender`. Nếu **không** restore
+    trong 3 s: huỷ app Pixi và dựng lại trên **canvas mới** (key mới), tối đa **2 lần**; sau đó hiện thông báo ngay
+    trong view "Graph renderer lost the GPU — reload to retry" thay vì để view trống mãi.
+  - **Nhả context khi unmount**: mỗi lần unmount/dựng lại đều huỷ app + giải phóng GL context (không rò context khi
+    chuyển graph ⇄ mindmap nhiều lần).
+  - **Lọc NaN/Inf**: camera (`x`,`y`,`k`) đi qua `applyCamera`/`sanitizeCamera` trong `doRender` (giá trị không hữu hạn
+    → giữ camera trước, `k` kẹp trong [SCALE_MIN, SCALE_MAX]); `fillEdgeQuads`/`fillArrows` bỏ qua cạnh có toạ độ không
+    hữu hạn (quad suy biến) — không đẩy NaN lên GPU.
+  - **Độ phân giải**: `resolution = min(devicePixelRatio, 2)`; camera tính DPR từ `app.renderer.resolution` (không từ
+    `devicePixelRatio` sống) nên không lệch khi zoom trình duyệt/đổi màn hình.
+  - **Mesh cạnh có trần**: `MAX_EDGES = 200 000` cạnh (vượt thì cắt + cảnh báo một lần); index dùng `Uint16Array` khi
+    số đỉnh vừa 65 536, ngược lại `Uint32Array`.
+  - **Tiêu chí**: ép `loseContext()` không restore → sau ~4 s view tự vẽ lại (non-bg > 0); lặp 3 lần → sau 2 lần dựng
+    lại hiện thông báo; điều hướng graph ⇄ mindmap ×5 không rò context sống; số đo khung/pixel trên GPU thật không xấu đi.
+- **FR-24.7 · Chạy được khi không có WebGL** (v1.31, `web/src/lib/pixiHost.ts`, `web/src/lib/graphEdgeMesh.ts`, test
+  `web/tests/graphEdgeLayer.test.ts`): khi trình duyệt tắt tăng tốc phần cứng (`edge://gpu`: WebGL/WebGPU Disabled),
+  pixi.js `autoDetectRenderer` rơi về CanvasRenderer — renderer này **không có** render pipe `mesh`.
+  - **Yêu cầu**: Graph view và Issue map **phải vẽ được** (chậm hơn) trên canvas renderer; không bao giờ để view trống.
+  - **Phát hiện năng lực** sau `app.init`: `supportsMesh` / `isSoftwareRenderer`. Ở chế độ phần mềm dùng layer cạnh bằng
+    `Graphics` (`createGraphicsEdgeLayer`), chọn bởi **một** factory `createEdgeLayerFor` — không bao giờ tạo `PIXI.Mesh`
+    trên canvas renderer; bỏ bước warm-up pipeline GL.
+  - **Vòng lặp không chết**: mỗi khung render đi qua `guardedRender`; lỗi đầu tiên được log một lần (tiền tố `[graph]`),
+    vòng lặp tiếp tục chạy.
+  - **Thông báo**: ở chế độ phần mềm cả hai view hiện một thông báo nhỏ, không chặn thao tác: "No GPU acceleration — graph
+    runs in slow software mode. Enable Settings → System and performance → “Use graphics acceleration when available”."
+  - **Dọn dẹp**: bỏ `EdgeLayer.markDirty` không dùng (khôi phục context đã dựng lại toàn bộ scene).
+  - **Tiêu chí**: headless Chromium tắt WebGL → `/graph` và `/mindmap` có pixel không phải nền, không có `TypeError` mỗi
+    khung; test đơn vị cho factory/layer Graphics; trên GPU thật hành vi và số đo không đổi.
+
 ### FR-25 · Issue mind map — vấn đề, việc cần làm, việc con và liên hệ giữa các vấn đề
 Mục tiêu: nhìn **mối liên hệ giữa các vấn đề** và **cây việc cần làm** của từng vấn đề trên một mind map, và
 thao tác (tạo/sửa/xoá) ngay tại đó. Giống FR-15: markdown là nguồn sự thật, mind map chỉ là **view + editor**
@@ -1234,6 +1275,10 @@ trên frontmatter — không DB, không sync, không dependency runtime mới.
     đầu) và `Gỡ chặn → <tiêu đề>` (chỉ bỏ đúng phần tử đó khỏi `blocked_by`/`depends_on`).
   - **Kiểm thử**: `web/tests/issueDeps.test.ts` (parse, điểm, chu trình, topBlockers, lọc); server test
     `routes/issues.test.ts` + `services/tasks.test.ts` cho `blockedBy`/`blockedByRaw`.
+- **FR-25.8 · Renderer bền** (v1.30): `IssueNetworkCanvas.tsx` dùng cùng helper `pixiHost.ts` như Graph view — xem
+  **FR-24.6** (phục hồi mất context + dựng lại có giới hạn + thông báo, nhả context khi unmount, lọc NaN/Inf, `resolution` ≤ 2, `MAX_EDGES`).
+  Từ v1.31 cũng phải chạy được khi không có WebGL (canvas renderer + cạnh `Graphics` + thông báo chế độ phần mềm,
+  lỗi vẽ không giết vòng lặp) — xem **FR-24.7**.
 - **Non-goals (v1)**: không kéo-thả để đổi cha/đổi vấn đề, (dependency/blocked-by giữa task: **đã làm ở v1.29**, xem
   FR-25.7), không lưu vị trí node tự do, không export ảnh, không realtime multi-user, không đổi tên file.
 

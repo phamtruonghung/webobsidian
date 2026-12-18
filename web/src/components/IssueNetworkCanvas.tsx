@@ -1,4 +1,5 @@
-import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
+import { applyCamera, clampResolution, finiteOr, guardedRender, isSoftwareRenderer, MAX_REBUILDS, pixiInitOptions, watchContextLoss } from '../lib/pixiHost';
 import { DEFAULT_GRAPH_SETTINGS, useStore, type GraphSettings } from '../lib/store';
 import { resolveThemeColor } from '../lib/cssColor';
 import { themedRoot } from '../lib/theme';
@@ -14,7 +15,7 @@ import {
   type TickMessage,
   type ToWorker,
 } from '../lib/graphSim';
-import { createEdgeLayer, type EdgeLayer } from '../lib/graphEdgeMesh';
+import { createEdgeLayerFor, type EdgeLayer } from '../lib/graphEdgeMesh';
 import { labelOrder, type GraphStatus, type IssueGraph } from '../lib/issueGraph';
 import type { Application, Container, Graphics, Sprite, Text, Texture } from 'pixi.js';
 
@@ -74,6 +75,8 @@ interface EdgeData {
 }
 interface PixiCtx {
   app: Application;
+  /** app.render() that logs a failed frame once and never throws. */
+  render: () => void;
   world: Container;
   edgeLayer: Container;
   nodeLayer: Container;
@@ -119,7 +122,9 @@ const forceParams = (s: GraphSettings): SimParams => ({
 const nodeRadius = (n: GNode, s: GraphSettings) =>
   baseNodeRadius(n.deg, s.nodeSize) * (n.kind === 'issue' ? ISSUE_MUL : 1);
 // Obsidian's device-pixel √zoom law (see GraphView.tsx).
-const dprNow = () => window.devicePixelRatio || 1;
+// Camera math uses the renderer's actual (clamped, fixed-at-init) resolution, never the live DPR.
+let rendererRes = clampResolution(typeof window !== 'undefined' ? window.devicePixelRatio : 1);
+const dprNow = () => rendererRes;
 const devScale = (k: number) => Math.max(1e-6, k) * dprNow();
 const renderScale = (k: number) => Math.sqrt(Math.max(1e-6, k) / dprNow());
 const screenRadius = (n: GNode, s: GraphSettings, k: number) => nodeRadius(n, s) * renderScale(k);
@@ -165,6 +170,12 @@ const IssueNetworkCanvas = forwardRef<IssueNetworkCanvasHandle, IssueNetworkCanv
     const pixi = useRef<PixiCtx | null>(null);
     const mod = useRef<typeof import('pixi.js') | null>(null);
     const cam = useRef({ x: 0, y: 0, k: 1 });
+    const lastCam = useRef({ x: 0, y: 0, k: 1 }); // last finite camera (sanitizeCamera fallback)
+    const [rebuildKey, setRebuildKey] = useState(0); // bump → destroy + rebuild the Pixi app on a fresh canvas
+    const [gpuLost, setGpuLost] = useState(false);
+    const [softwareMode, setSoftwareMode] = useState(false);
+    const rebuildCount = useRef(0);
+    const rebuilding = useRef(false);
     const zoomTarget = useRef(1);
     const zoomAnchor = useRef<{ x: number; y: number } | null>(null);
     const flyNode = useRef<{ x: number; y: number } | null>(null);
@@ -242,7 +253,7 @@ const IssueNetworkCanvas = forwardRef<IssueNetworkCanvasHandle, IssueNetworkCanv
       const v = cam.current;
       const dpr = dprNow();
       let e = v.k * dpr;
-      const t = (zoomTarget.current = Math.min(SCALE_MAX, Math.max(SCALE_MIN, zoomTarget.current)));
+      const t = (zoomTarget.current = Math.min(SCALE_MAX, Math.max(SCALE_MIN, finiteOr(zoomTarget.current, 1))));
       if ((e > t ? e / t : t / e) - 1 < 0.01) return false;
       const wrap = wrapRef.current;
       const a = zoomAnchor.current ?? {
@@ -266,7 +277,7 @@ const IssueNetworkCanvas = forwardRef<IssueNetworkCanvasHandle, IssueNetworkCanv
       const wrap = wrapRef.current;
       const W = wrap?.clientWidth || 900;
       const H = wrap?.clientHeight || 600;
-      const t = (zoomTarget.current = Math.min(SCALE_MAX, Math.max(SCALE_MIN, zoomTarget.current)));
+      const t = (zoomTarget.current = Math.min(SCALE_MAX, Math.max(SCALE_MIN, finiteOr(zoomTarget.current, 1))));
       let e = v.k * dpr;
       e = e * 0.85 + t * 0.15;
       v.k = e / dpr;
@@ -732,6 +743,8 @@ const IssueNetworkCanvas = forwardRef<IssueNetworkCanvasHandle, IssueNetworkCanv
       }
       const zooming = flyNode.current ? stepFly() : stepZoom();
       const fading = stepFade();
+      applyCamera(cam.current, lastCam.current, SCALE_MIN / dprNow(), SCALE_MAX / dprNow());
+      lastCam.current = { ...cam.current };
       const { x, y, k } = cam.current;
       p.world.position.set(x, y);
       p.world.scale.set(k);
@@ -758,7 +771,7 @@ const IssueNetworkCanvas = forwardRef<IssueNetworkCanvasHandle, IssueNetworkCanv
       updateBadges();
       updateLabels();
       updateButton();
-      p.app.render();
+      p.render();
       if (zooming || fading) scheduleRender(false);
     };
 
@@ -796,6 +809,7 @@ const IssueNetworkCanvas = forwardRef<IssueNetworkCanvasHandle, IssueNetworkCanv
       const PAD = 80;
       const k = Math.min((W - PAD * 2) / Math.max(1, x1 - x0), (H - PAD * 2) / Math.max(1, y1 - y0));
       const target = Math.max(SCALE_MIN, k * dprNow());
+      if (!Number.isFinite(target) || !Number.isFinite(x0 + x1 + y0 + y1)) return;
       if (target >= devScale(cam.current.k)) return;
       zoomTarget.current = target;
       flyNode.current = { x: (x0 + x1) / 2, y: (y0 + y1) / 2 };
@@ -830,7 +844,7 @@ const IssueNetworkCanvas = forwardRef<IssueNetworkCanvasHandle, IssueNetworkCanv
           tgt[m] = b.i;
           m++;
         }
-        const layer = createEdgeLayer(mod.current!, m);
+        const layer = createEdgeLayerFor(mod.current!, p.app.renderer, m);
         p.edgeLayer.addChild(layer.base, layer.highlight, layer.arrows);
         p.edges = {
           layer,
@@ -1028,6 +1042,8 @@ const IssueNetworkCanvas = forwardRef<IssueNetworkCanvasHandle, IssueNetworkCanv
     // init pixi (once)
     useEffect(() => {
       let destroyed = false;
+      let stopWatch: (() => void) | null = null;
+      rebuilding.current = false;
       (async () => {
         const PIXI = await import('pixi.js');
         if (destroyed) return;
@@ -1040,18 +1056,14 @@ const IssueNetworkCanvas = forwardRef<IssueNetworkCanvasHandle, IssueNetworkCanv
         mod.current = PIXI;
         const wrap = wrapRef.current!;
         const app = new PIXI.Application();
-        await app.init({
-          canvas: canvasRef.current!,
-          width: wrap.clientWidth || 900,
-          height: wrap.clientHeight || 600,
-          antialias: true,
-          resolution: window.devicePixelRatio || 1,
-          autoDensity: true,
-          backgroundAlpha: 0, // the wrapper paints the theme background
-          autoStart: false,
-          preference: 'webgl',
-          powerPreference: 'high-performance',
-        });
+        const canvas = canvasRef.current!;
+        // backgroundAlpha 0: the wrapper paints the theme background
+        await app.init(pixiInitOptions(canvas, wrap.clientWidth || 900, wrap.clientHeight || 600));
+        rendererRes = app.renderer.resolution || 1;
+        if (isSoftwareRenderer(app.renderer)) {
+          console.info('[graph] WebGL unavailable — using canvas renderer');
+          setSoftwareMode(true);
+        }
         if (destroyed) {
           app.destroy(true);
           return;
@@ -1069,9 +1081,21 @@ const IssueNetworkCanvas = forwardRef<IssueNetworkCanvasHandle, IssueNetworkCanv
         world.addChild(badgeLayer);
         app.stage.addChild(world);
         app.stage.addChild(labelLayer);
-        const cg = new PIXI.Graphics().circle(0, 0, TEXR).fill(0xffffff);
-        const tex = app.renderer.generateTexture({ target: cg, resolution: 2, antialias: true });
-        cg.destroy();
+        // generateTexture output is a render texture: its pixels die with the GL context,
+        // so keep these factories to regenerate them after a context restore.
+        const makeDotTexture = () => {
+          const cg = new PIXI.Graphics().circle(0, 0, TEXR).fill(0xffffff);
+          const t = app.renderer.generateTexture({ target: cg, resolution: 2, antialias: true });
+          cg.destroy();
+          return t;
+        };
+        const makeRingTexture = () => {
+          const rg = new PIXI.Graphics().circle(0, 0, TEXR + 3).stroke({ width: 5, color: 0xffffff });
+          const t = app.renderer.generateTexture({ target: rg, resolution: 2, antialias: true });
+          rg.destroy();
+          return t;
+        };
+        const tex = makeDotTexture();
         const gc = document.createElement('canvas');
         gc.width = gc.height = 128;
         const gx = gc.getContext('2d')!;
@@ -1083,11 +1107,10 @@ const IssueNetworkCanvas = forwardRef<IssueNetworkCanvasHandle, IssueNetworkCanv
         gx.fillStyle = grad;
         gx.fillRect(0, 0, 128, 128);
         const glowTex = PIXI.Texture.from(gc);
-        const rg = new PIXI.Graphics().circle(0, 0, TEXR + 3).stroke({ width: 5, color: 0xffffff });
-        const ringTex = app.renderer.generateTexture({ target: rg, resolution: 2, antialias: true });
-        rg.destroy();
+        const ringTex = makeRingTexture();
         pixi.current = {
           app,
+          render: guardedRender(() => app.render(), 'issue-map'),
           world,
           edgeLayer,
           nodeLayer,
@@ -1106,9 +1129,35 @@ const IssueNetworkCanvas = forwardRef<IssueNetworkCanvasHandle, IssueNetworkCanv
           cols: getCols(),
         };
         buildScene();
+        stopWatch = watchContextLoss(canvas, {
+          onRestored: () => {
+            const cur = pixi.current;
+            if (!cur || destroyed) return;
+            const oldTex = cur.tex;
+            const oldRing = cur.ringTex;
+            cur.tex = makeDotTexture();
+            cur.ringTex = makeRingTexture();
+            buildScene(); // re-creates sprites (new textures) and edge meshes (fresh buffers)
+            oldTex.destroy(true);
+            oldRing.destroy(true);
+            edgesDirty.current = true;
+            scheduleRender(true);
+          },
+          onGiveUp: () => {
+            if (destroyed) return;
+            if (rebuildCount.current < MAX_REBUILDS) {
+              rebuildCount.current++;
+              rebuilding.current = true;
+              setRebuildKey((n) => n + 1);
+            } else {
+              setGpuLost(true);
+            }
+          },
+        });
       })();
       return () => {
         destroyed = true;
+        stopWatch?.();
         if (rafRef.current) cancelAnimationFrame(rafRef.current);
         rafRef.current = undefined;
         const p = pixi.current;
@@ -1117,12 +1166,17 @@ const IssueNetworkCanvas = forwardRef<IssueNetworkCanvasHandle, IssueNetworkCanv
           destroyDecor();
           p.edges?.layer.destroy();
           p.edges = null;
-          p.app.destroy(true, { children: true, texture: true });
+          try {
+            // On a rebuild React swaps the keyed canvas itself; on unmount Pixi removes it.
+            p.app.destroy(!rebuilding.current, { children: true, texture: true });
+          } catch (err) {
+            console.warn('[issue-map] app.destroy failed', err);
+          }
           pixi.current = null;
         }
       };
       // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, []);
+    }, [rebuildKey]);
 
     // graph prop → recolour or warm restart
     useEffect(() => {
@@ -1194,7 +1248,7 @@ const IssueNetworkCanvas = forwardRef<IssueNetworkCanvasHandle, IssueNetworkCanv
       canvas.addEventListener('wheel', onWheel, { passive: false });
       return () => canvas.removeEventListener('wheel', onWheel);
       // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, []);
+    }, [rebuildKey]);
 
     // ---- pointer interactions -------------------------------------------------
     const nodeAt = (clientX: number, clientY: number): GNode | null => {
@@ -1306,6 +1360,7 @@ const IssueNetworkCanvas = forwardRef<IssueNetworkCanvasHandle, IssueNetworkCanv
         }}
       >
         <canvas
+          key={rebuildKey}
           ref={canvasRef}
           style={{ cursor: 'grab', position: 'absolute', inset: 0 }}
           onMouseDown={onDown}
@@ -1317,6 +1372,22 @@ const IssueNetworkCanvas = forwardRef<IssueNetworkCanvasHandle, IssueNetworkCanv
             setHover(null);
           }}
         />
+        {softwareMode && !gpuLost && (
+          <div
+            role="status"
+            style={{ position: 'absolute', top: 8, left: '50%', transform: 'translateX(-50%)', padding: '4px 10px', borderRadius: 6, fontSize: 12, background: 'var(--bg-secondary)', color: 'var(--text-normal)', border: '1px solid var(--background-modifier-border)', zIndex: 5, pointerEvents: 'none', maxWidth: '90%', textAlign: 'center' }}
+          >
+            No GPU acceleration — graph runs in slow software mode. Enable Settings → System and performance → “Use graphics acceleration when available”.
+          </div>
+        )}
+        {gpuLost && (
+          <div
+            role="alert"
+            style={{ position: 'absolute', top: 8, left: '50%', transform: 'translateX(-50%)', padding: '4px 10px', borderRadius: 6, fontSize: 12, background: 'var(--bg-secondary)', color: 'var(--text-normal)', border: '1px solid var(--background-modifier-border)', zIndex: 5 }}
+          >
+            Graph renderer lost the GPU — reload to retry
+          </div>
+        )}
         <button
           ref={btnRef}
           type="button"
