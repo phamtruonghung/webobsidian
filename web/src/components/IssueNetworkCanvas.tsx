@@ -1,5 +1,5 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
-import { applyCamera, clampResolution, finiteOr, MAX_REBUILDS, pixiInitOptions, watchContextLoss } from '../lib/pixiHost';
+import { applyCamera, clampResolution, finiteOr, guardedRender, isSoftwareRenderer, MAX_REBUILDS, pixiInitOptions, watchContextLoss } from '../lib/pixiHost';
 import { DEFAULT_GRAPH_SETTINGS, useStore, type GraphSettings } from '../lib/store';
 import { resolveThemeColor } from '../lib/cssColor';
 import { themedRoot } from '../lib/theme';
@@ -15,7 +15,7 @@ import {
   type TickMessage,
   type ToWorker,
 } from '../lib/graphSim';
-import { createEdgeLayer, type EdgeLayer } from '../lib/graphEdgeMesh';
+import { createEdgeLayerFor, type EdgeLayer } from '../lib/graphEdgeMesh';
 import { labelOrder, type GraphStatus, type IssueGraph } from '../lib/issueGraph';
 import type { Application, Container, Graphics, Sprite, Text, Texture } from 'pixi.js';
 
@@ -75,6 +75,8 @@ interface EdgeData {
 }
 interface PixiCtx {
   app: Application;
+  /** app.render() that logs a failed frame once and never throws. */
+  render: () => void;
   world: Container;
   edgeLayer: Container;
   nodeLayer: Container;
@@ -171,6 +173,7 @@ const IssueNetworkCanvas = forwardRef<IssueNetworkCanvasHandle, IssueNetworkCanv
     const lastCam = useRef({ x: 0, y: 0, k: 1 }); // last finite camera (sanitizeCamera fallback)
     const [rebuildKey, setRebuildKey] = useState(0); // bump → destroy + rebuild the Pixi app on a fresh canvas
     const [gpuLost, setGpuLost] = useState(false);
+    const [softwareMode, setSoftwareMode] = useState(false);
     const rebuildCount = useRef(0);
     const rebuilding = useRef(false);
     const zoomTarget = useRef(1);
@@ -768,7 +771,7 @@ const IssueNetworkCanvas = forwardRef<IssueNetworkCanvasHandle, IssueNetworkCanv
       updateBadges();
       updateLabels();
       updateButton();
-      p.app.render();
+      p.render();
       if (zooming || fading) scheduleRender(false);
     };
 
@@ -841,7 +844,7 @@ const IssueNetworkCanvas = forwardRef<IssueNetworkCanvasHandle, IssueNetworkCanv
           tgt[m] = b.i;
           m++;
         }
-        const layer = createEdgeLayer(mod.current!, m);
+        const layer = createEdgeLayerFor(mod.current!, p.app.renderer, m);
         p.edgeLayer.addChild(layer.base, layer.highlight, layer.arrows);
         p.edges = {
           layer,
@@ -1057,6 +1060,10 @@ const IssueNetworkCanvas = forwardRef<IssueNetworkCanvasHandle, IssueNetworkCanv
         // backgroundAlpha 0: the wrapper paints the theme background
         await app.init(pixiInitOptions(canvas, wrap.clientWidth || 900, wrap.clientHeight || 600));
         rendererRes = app.renderer.resolution || 1;
+        if (isSoftwareRenderer(app.renderer)) {
+          console.info('[graph] WebGL unavailable — using canvas renderer');
+          setSoftwareMode(true);
+        }
         if (destroyed) {
           app.destroy(true);
           return;
@@ -1103,6 +1110,7 @@ const IssueNetworkCanvas = forwardRef<IssueNetworkCanvasHandle, IssueNetworkCanv
         const ringTex = makeRingTexture();
         pixi.current = {
           app,
+          render: guardedRender(() => app.render(), 'issue-map'),
           world,
           edgeLayer,
           nodeLayer,
@@ -1364,6 +1372,14 @@ const IssueNetworkCanvas = forwardRef<IssueNetworkCanvasHandle, IssueNetworkCanv
             setHover(null);
           }}
         />
+        {softwareMode && !gpuLost && (
+          <div
+            role="status"
+            style={{ position: 'absolute', top: 8, left: '50%', transform: 'translateX(-50%)', padding: '4px 10px', borderRadius: 6, fontSize: 12, background: 'var(--bg-secondary)', color: 'var(--text-normal)', border: '1px solid var(--background-modifier-border)', zIndex: 5, pointerEvents: 'none', maxWidth: '90%', textAlign: 'center' }}
+          >
+            No GPU acceleration — graph runs in slow software mode. Enable Settings → System and performance → “Use graphics acceleration when available”.
+          </div>
+        )}
         {gpuLost && (
           <div
             role="alert"

@@ -124,3 +124,45 @@ export function watchContextLoss(canvas: ListenerTarget, h: ContextLossHandlers)
     canvas.removeEventListener('webglcontextrestored', restored);
   };
 }
+
+/** Structural view of a pixi renderer (kept loose so this module stays node-testable). */
+export interface RendererLike {
+  /** pixi 8.19 RendererType: WEBGL = 1, WEBGPU = 2, CANVAS = 4. */
+  type?: number;
+  renderPipes?: object;
+}
+
+/** True iff the renderer can draw PIXI.Mesh (the canvas renderer has no `mesh` render pipe). */
+export function supportsMesh(renderer: RendererLike | null | undefined): boolean {
+  return !!(renderer?.renderPipes as Record<string, unknown> | undefined)?.mesh;
+}
+
+/**
+ * True when the renderer is a software/canvas one, i.e. not WebGL (type 1) or WebGPU (type 2).
+ * pixi 8.19 CanvasRenderer has name 'canvas', type RendererType.CANVAS = 4.
+ */
+export function isSoftwareRenderer(renderer: RendererLike | null | undefined): boolean {
+  const t = renderer?.type;
+  return t !== 1 && t !== 2;
+}
+
+/**
+ * Wraps a render function so an exception never kills the rAF/ticker loop. The first failure is
+ * logged via console.error('[graph] render failed ...'); later ones are only counted (`failures`).
+ */
+export function guardedRender(
+  fn: () => void,
+  label = '',
+  log: (...args: unknown[]) => void = (...a) => console.error(...a),
+): (() => void) & { failures: number } {
+  const wrapped = (() => {
+    try {
+      fn();
+    } catch (err) {
+      wrapped.failures++;
+      if (wrapped.failures === 1) log(`[graph] render failed${label ? ` (${label})` : ''}`, err);
+    }
+  }) as (() => void) & { failures: number };
+  wrapped.failures = 0;
+  return wrapped;
+}

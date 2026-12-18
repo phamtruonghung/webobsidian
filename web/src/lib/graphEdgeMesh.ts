@@ -1,4 +1,5 @@
-import type { Mesh as PixiMesh } from 'pixi.js';
+import type { Container, Graphics, Mesh as PixiMesh } from 'pixi.js';
+import { supportsMesh, type RendererLike } from './pixiHost';
 import { arrowIndices, edgeIndices, edgeStyle, fillArrows, fillEdgeQuads } from './graphEdges';
 
 type Pixi = typeof import('pixi.js');
@@ -30,12 +31,11 @@ export interface EdgeLayerUpdate {
 }
 
 export interface EdgeLayer {
-  base: PixiMesh;
-  highlight: PixiMesh;
-  arrows: PixiMesh;
+  /** Mesh (WebGL/WebGPU) or Graphics (canvas fallback); callers only add them as children. */
+  base: Container;
+  highlight: Container;
+  arrows: Container;
   update(opts: EdgeLayerUpdate): void;
-  /** Re-upload every buffer (after a GPU context restore). */
-  markDirty(): void;
   destroy(): void;
 }
 
@@ -117,13 +117,6 @@ export function createEdgeLayer(PIXI: Pixi, requestedEdgeCount: number): EdgeLay
     }
   };
 
-  const markDirty = (): void => {
-    touch(base, basePos);
-    touch(highlight, hlPos);
-    touch(arrows, arrowPos);
-    for (const m of [base, highlight, arrows]) m.geometry.indexBuffer.update?.();
-  };
-
   const destroy = (): void => {
     // Mesh.destroy() leaves the geometry (and its GPU buffers) alive; destroy it explicitly.
     for (const m of [base, highlight, arrows]) {
@@ -133,5 +126,94 @@ export function createEdgeLayer(PIXI: Pixi, requestedEdgeCount: number): EdgeLay
     }
   };
 
-  return { base, highlight, arrows, update, markDirty, destroy };
+  return { base, highlight, arrows, update, destroy };
+}
+
+/**
+ * Canvas/software fallback: the pixi CanvasRenderer has no mesh pipe, so edges are drawn
+ * with Graphics (clear + redraw each update). Same EdgeLayer interface as createEdgeLayer.
+ */
+export function createGraphicsEdgeLayer(PIXI: Pixi, requestedEdgeCount: number): EdgeLayer {
+  const edgeCount = Math.min(requestedEdgeCount, MAX_EDGES);
+  if (requestedEdgeCount > MAX_EDGES && !warnedCap) {
+    warnedCap = true;
+    console.warn(`[graph] ${requestedEdgeCount} edges exceeds ${MAX_EDGES}; extra edges are not drawn`);
+  }
+  const base: Graphics = new PIXI.Graphics();
+  const highlight: Graphics = new PIXI.Graphics();
+  const arrows: Graphics = new PIXI.Graphics();
+  for (const g of [base, highlight, arrows]) g.visible = false;
+  const arrowPos = new Float32Array(edgeCount * 6);
+
+  const update = (o: EdgeLayerUpdate): void => {
+    base.clear();
+    highlight.clear();
+    arrows.clear();
+    if (edgeCount === 0 || o.bloom) {
+      base.visible = highlight.visible = arrows.visible = false;
+      return;
+    }
+    const src = o.src.length > edgeCount ? o.src.subarray(0, edgeCount) : o.src;
+    const tgt = o.tgt.length > edgeCount ? o.tgt.subarray(0, edgeCount) : o.tgt;
+    const st = edgeStyle(o.linkThickness, o.k, o.dpr);
+    const h = o.hovered;
+    const hasHover = h >= 0;
+    const width = st.halfWidth * 2;
+    let hasBase = false;
+    let hasHl = false;
+    for (let e = 0; e < src.length; e++) {
+      const a = src[e];
+      const b = tgt[e];
+      const x1 = o.xs[a];
+      const y1 = o.ys[a];
+      const x2 = o.xs[b];
+      const y2 = o.ys[b];
+      if (!Number.isFinite(x1 + y1 + x2 + y2)) continue;
+      const touches = hasHover && (a === h || b === h);
+      const g = touches ? highlight : base;
+      g.moveTo(x1, y1).lineTo(x2, y2);
+      if (touches) hasHl = true;
+      else hasBase = true;
+    }
+    if (hasBase) base.stroke({ width, color: o.edgeColor, alpha: st.baseAlpha * (hasHover ? HOVER_DIM : 1) });
+    if (hasHl) highlight.stroke({ width, color: o.hlColor, alpha: 0.9 });
+    base.visible = hasBase;
+    highlight.visible = hasHl;
+
+    const showArrows = o.arrows && st.arrowAlpha > 0.001;
+    let hasArrow = false;
+    if (showArrows) {
+      fillArrows(arrowPos, o.xs, o.ys, src, tgt, st.arrowSize, o.radiusOf);
+      for (let e = 0; e < src.length; e++) {
+        const i = e * 6;
+        const x0 = arrowPos[i];
+        const y0 = arrowPos[i + 1];
+        const x1 = arrowPos[i + 2];
+        const y1 = arrowPos[i + 3];
+        const x2 = arrowPos[i + 4];
+        const y2 = arrowPos[i + 5];
+        if (!Number.isFinite(x0 + y0 + x1 + y1 + x2 + y2)) continue;
+        if (x0 === x1 && x1 === x2 && y0 === y1 && y1 === y2) continue;
+        // Skip arrows whose endpoints were non-finite (fillArrows collapsed them).
+        const a = src[e];
+        const b = tgt[e];
+        if (!Number.isFinite(o.xs[a] + o.ys[a] + o.xs[b] + o.ys[b])) continue;
+        arrows.poly([x0, y0, x1, y1, x2, y2]);
+        hasArrow = true;
+      }
+      if (hasArrow) arrows.fill({ color: o.edgeColor, alpha: st.arrowAlpha });
+    }
+    arrows.visible = hasArrow;
+  };
+
+  const destroy = (): void => {
+    for (const g of [base, highlight, arrows]) g.destroy();
+  };
+
+  return { base, highlight, arrows, update, destroy };
+}
+
+/** Mesh edges when the renderer has a mesh pipe (WebGL/WebGPU), Graphics edges otherwise (canvas). */
+export function createEdgeLayerFor(PIXI: Pixi, renderer: RendererLike | null | undefined, edgeCount: number): EdgeLayer {
+  return supportsMesh(renderer) ? createEdgeLayer(PIXI, edgeCount) : createGraphicsEdgeLayer(PIXI, edgeCount);
 }

@@ -16,8 +16,8 @@ import {
   type TickMessage,
   type ToWorker,
 } from '../lib/graphSim';
-import { createEdgeLayer, type EdgeLayer } from '../lib/graphEdgeMesh';
-import { applyCamera, clampResolution, finiteOr, MAX_REBUILDS, pixiInitOptions, watchContextLoss } from '../lib/pixiHost';
+import { createEdgeLayerFor, type EdgeLayer } from '../lib/graphEdgeMesh';
+import { applyCamera, clampResolution, finiteOr, guardedRender, isSoftwareRenderer, MAX_REBUILDS, pixiInitOptions, supportsMesh, watchContextLoss } from '../lib/pixiHost';
 import type { Application, Container, Sprite, Text, Texture } from 'pixi.js';
 
 type NodeKind = 'note' | 'attachment' | 'unresolved' | 'tag';
@@ -55,6 +55,8 @@ interface ColorSet {
 }
 interface PixiCtx {
   app: Application;
+  /** app.render() that logs a failed frame once and never throws. */
+  render: () => void;
   world: Container;
   edgeLayer: Container;
   nodeLayer: Container;
@@ -152,6 +154,7 @@ export default function GraphView() {
   const lastCam = useRef({ x: 0, y: 0, k: 1 }); // last finite camera (sanitizeCamera fallback)
   const [rebuildKey, setRebuildKey] = useState(0); // bump → destroy + rebuild the Pixi app on a fresh canvas
   const [gpuLost, setGpuLost] = useState(false);
+  const [softwareMode, setSoftwareMode] = useState(false);
   const rebuildCount = useRef(0);
   const rebuilding = useRef(false);
   // Obsidian's smooth zoom: wheel sets targetScale (device px), the render loop
@@ -396,7 +399,7 @@ export default function GraphView() {
     if (fading) applyNodeAlphas();
     fullDirty.current = false;
     updateLabels();
-    p.app.render();
+    p.render();
     // debug/testing hook: expose the live camera + the resolved palette (used by automated
     // UI checks — e.g. exercising the theme switch and asserting the label ink matches the
     // active theme's --text-normal instead of eyeballing pixels).
@@ -673,7 +676,7 @@ export default function GraphView() {
           src[e] = (links[e].source as GNode).i;
           tgt[e] = (links[e].target as GNode).i;
         }
-        const layer = createEdgeLayer(mod.current!, links.length);
+        const layer = createEdgeLayerFor(mod.current!, p.app.renderer, links.length);
         p.edgeLayer.addChild(layer.base, layer.highlight, layer.arrows);
         p.edges = { layer, src, tgt, xs: new Float32Array(nodes.length), ys: new Float32Array(nodes.length) };
       }
@@ -820,6 +823,11 @@ export default function GraphView() {
       world.addChild(nodeLayer);
       app.stage.addChild(world);
       app.stage.addChild(labelLayer);
+      const software = isSoftwareRenderer(app.renderer);
+      if (software) {
+        console.info('[graph] WebGL unavailable — using canvas renderer');
+        setSoftwareMode(true);
+      }
 
       // generateTexture output is a render texture: its pixels die with the GL context,
       // so keep this factory to regenerate it after a context restore.
@@ -859,7 +867,7 @@ export default function GraphView() {
         edgeColor: 0xffffff,
         hlColor: 0xffffff,
       });
-      try {
+      if (supportsMesh(app.renderer)) try {
         const root = new PIXI.Container();
         const sprite = new PIXI.Sprite(tex);
         sprite.scale.set(0.5);
@@ -868,7 +876,7 @@ export default function GraphView() {
           style: { fontFamily: LABEL_FONT, fontSize: 14, fill: 0xffffff },
           resolution: 2,
         });
-        const layer = createEdgeLayer(PIXI, 1);
+        const layer = createEdgeLayerFor(PIXI, app.renderer, 1);
         layer.update(edgeInput(true, 0)); // hovered=0 → highlight drawn; arrows on
         root.addChild(sprite, text, layer.base, layer.highlight, layer.arrows);
         root.alpha = WARM_ALPHA;
@@ -894,6 +902,7 @@ export default function GraphView() {
 
       pixi.current = {
         app,
+        render: guardedRender(() => app.render(), 'graph'),
         world,
         edgeLayer,
         nodeLayer,
@@ -1501,6 +1510,14 @@ export default function GraphView() {
             setHover(null);
           }}
         />
+        {softwareMode && !gpuLost && (
+          <div
+            role="status"
+            style={{ position: 'absolute', top: 8, left: '50%', transform: 'translateX(-50%)', padding: '4px 10px', borderRadius: 6, fontSize: 12, background: 'var(--bg-secondary)', color: 'var(--text-normal)', border: '1px solid var(--background-modifier-border)', zIndex: 5, pointerEvents: 'none', maxWidth: '90%', textAlign: 'center' }}
+          >
+            No GPU acceleration — graph runs in slow software mode. Enable Settings → System and performance → “Use graphics acceleration when available”.
+          </div>
+        )}
         {gpuLost && (
           <div
             role="alert"
